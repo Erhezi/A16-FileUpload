@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>File Upload app: architecture and design</title>
+<style>
+  :root {
+    --ink: #1f2933; --muted: #5b6673; --line: #d5dbe3; --soft: #f4f6f9;
+    --accent: #1d4f91; --warn: #9a5b00; --warn-soft: #fff6e6;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; color: var(--ink); background: #fff;
+    font: 15px/1.6 "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+  }
+  main { max-width: 960px; margin: 0 auto; padding: 40px 24px 64px; }
+  h1 { font-size: 28px; line-height: 1.25; margin: 0 0 6px; }
+  h2 { font-size: 20px; margin: 44px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 16px; margin: 24px 0 6px; }
+  p, li { max-width: 78ch; }
+  .subtitle { color: var(--muted); margin: 0 0 8px; }
+  code { font: 13px/1.4 Consolas, "Cascadia Mono", monospace; background: var(--soft); padding: 1px 5px; border-radius: 4px; }
+  table { width: 100%; border-collapse: collapse; margin: 10px 0 4px; font-size: 14px; }
+  th, td { text-align: left; vertical-align: top; padding: 7px 10px; border-bottom: 1px solid var(--line); }
+  th { background: var(--soft); font-weight: 600; }
+  td:first-child { white-space: nowrap; }
+  ol li, ul li { margin: 4px 0; }
+  .figure { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 14px 0 4px; overflow-x: auto; }
+  .figure svg { display: block; width: 100%; min-width: 760px; height: auto; }
+  .caption { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
+  .callout { border-left: 4px solid var(--warn); background: var(--warn-soft); padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 14px 0; }
+  .flows { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .flows > div { border: 1px solid var(--line); border-radius: 8px; padding: 4px 16px 10px; }
+  @media (max-width: 760px) { .flows { grid-template-columns: 1fr; } td:first-child { white-space: normal; } }
+  dt { font-weight: 600; margin-top: 12px; }
+  dd { margin: 2px 0 0 0; max-width: 78ch; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>File Upload app: architecture and design</h1>
+<p class="subtitle">How the app is built and why. Current as of 12/03/2026. The README has the step-by-step setup and the full list of settings.</p>
+
+<h2>What it does</h2>
+<p>Procurement users upload the weekly Wave export on one page, the <strong>Wave File</strong> page. The app checks the
+file and saves an exact copy to the shared drive. It then loads the file into the <code>PBI</code> tables behind the SCS Savings
+Power BI dashboard and shows the savings totals before and after. The same page lists recent loads, the special rules in
+<code>PBI.SCSSaving.SpecialRules</code>, and any initiative in the file with a December 2026 SL5 Date.</p>
+<p>It is a small Flask app run by IIS. It has no background jobs and no scheduler of its own, and it holds no state
+outside SQL Server and the shared drive.</p>
+
+<h2>The pieces</h2>
+<div class="figure">
+<svg viewBox="0 0 920 490" role="img" aria-label="Browser to IIS to the Flask app, which reads and writes SCSFileIngestor, the shared drive and PBI. Power BI reads PBI on its own schedule.">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#5b6673"/>
+    </marker>
+  </defs>
+  <style>
+    .box { fill: #ffffff; stroke: #9aa4b2; stroke-width: 1.2; }
+    .app { fill: #f4f6f9; stroke: #1d4f91; stroke-width: 1.5; }
+    .prod { fill: #fff6e6; stroke: #9a5b00; stroke-width: 1.5; }
+    .t { font: 600 14px "Segoe UI", Arial, sans-serif; fill: #1f2933; }
+    .s { font: 12px "Segoe UI", Arial, sans-serif; fill: #5b6673; }
+    .lbl { font: 11px "Segoe UI", Arial, sans-serif; fill: #5b6673; }
+    .ln { stroke: #5b6673; stroke-width: 1.3; fill: none; }
+  </style>
+
+  <!-- Column 1: browser and IIS -->
+  <rect class="box" x="20" y="30" width="190" height="70" rx="8"/>
+  <text class="t" x="115" y="60" text-anchor="middle">Browser</text>
+  <text class="s" x="115" y="80" text-anchor="middle">user's PC on the network</text>
+
+  <line class="ln" x1="115" y1="100" x2="115" y2="168" marker-end="url(#arrow)"/>
+  <text class="lbl" x="124" y="138">HTTP, port 8070</text>
+
+  <rect class="box" x="20" y="170" width="190" height="112" rx="8"/>
+  <text class="t" x="115" y="196" text-anchor="middle">IIS site</text>
+  <text class="s" x="115" y="216" text-anchor="middle">ynbbstvwp03:8070</text>
+  <text class="s" x="115" y="234" text-anchor="middle">Windows Authentication</text>
+  <text class="s" x="115" y="252" text-anchor="middle">web.config → wfastcgi</text>
+  <text class="s" x="115" y="270" text-anchor="middle">→ run.app</text>
+
+  <line class="ln" x1="210" y1="226" x2="268" y2="226" marker-end="url(#arrow)"/>
+  <text class="lbl" x="239" y="218" text-anchor="middle">FastCGI</text>
+
+  <!-- Column 2: the Flask app -->
+  <rect class="app" x="270" y="20" width="270" height="455" rx="10"/>
+  <text class="t" x="405" y="46" text-anchor="middle">Flask app (Python)</text>
+
+  <rect class="box" x="288" y="62" width="234" height="50" rx="6"/>
+  <text class="t" x="405" y="83" text-anchor="middle">run.py</text>
+  <text class="s" x="405" y="101" text-anchor="middle">PrefixMiddleware: /fileupload</text>
+
+  <rect class="box" x="288" y="124" width="234" height="50" rx="6"/>
+  <text class="t" x="405" y="145" text-anchor="middle">login_required</text>
+  <text class="s" x="405" y="163" text-anchor="middle">Windows login → InternalUpload.Users</text>
+
+  <rect class="box" x="288" y="186" width="234" height="50" rx="6"/>
+  <text class="t" x="405" y="207" text-anchor="middle">main_bp: the page</text>
+  <text class="s" x="405" y="225" text-anchor="middle">/wave-refresh</text>
+
+  <rect class="box" x="288" y="248" width="234" height="50" rx="6"/>
+  <text class="t" x="405" y="269" text-anchor="middle">wave_refresh_bp: JSON API</text>
+  <text class="s" x="405" y="287" text-anchor="middle">/api/wave-refresh/…</text>
+
+  <rect class="box" x="288" y="310" width="234" height="68" rx="6"/>
+  <text class="t" x="405" y="331" text-anchor="middle">app/utils</text>
+  <text class="s" x="405" y="349" text-anchor="middle">wave_refresh.py (shared with tracker)</text>
+  <text class="s" x="405" y="366" text-anchor="middle">special_rules · activity · etl_health</text>
+
+  <rect class="box" x="288" y="390" width="234" height="68" rx="6"/>
+  <text class="t" x="405" y="411" text-anchor="middle">templates + static</text>
+  <text class="s" x="405" y="429" text-anchor="middle">Bootstrap 5 page, plain JavaScript</text>
+  <text class="s" x="405" y="446" text-anchor="middle">calling the API with fetch</text>
+
+  <!-- Column 3: where data lives -->
+  <rect class="box" x="620" y="20" width="280" height="96" rx="8"/>
+  <text class="t" x="760" y="46" text-anchor="middle">SCSFileIngestor</text>
+  <text class="s" x="760" y="66" text-anchor="middle">schema InternalUpload</text>
+  <text class="s" x="760" y="84" text-anchor="middle">Users · UserRoles</text>
+  <text class="s" x="760" y="102" text-anchor="middle">UserActivityLog · ETLHealth</text>
+
+  <rect class="box" x="620" y="140" width="280" height="80" rx="8"/>
+  <text class="t" x="760" y="166" text-anchor="middle">Shared drive</text>
+  <text class="s" x="760" y="186" text-anchor="middle">FileUpload\WaveExport (archived uploads)</text>
+  <text class="s" x="760" y="204" text-anchor="middle">FileUpload\app_logs\app.log</text>
+
+  <rect class="prod" x="620" y="244" width="280" height="114" rx="8"/>
+  <text class="t" x="760" y="270" text-anchor="middle">PBI (production)</text>
+  <text class="s" x="760" y="290" text-anchor="middle">schema SCSSaving</text>
+  <text class="s" x="760" y="308" text-anchor="middle">Initiatives_stg → sp_MergeInitiativesFromStage</text>
+  <text class="s" x="760" y="326" text-anchor="middle">→ Initiatives</text>
+  <text class="s" x="760" y="344" text-anchor="middle">SpecialRules · vw_MainSavings</text>
+
+  <line class="ln" x1="760" y1="358" x2="760" y2="398" marker-end="url(#arrow)" stroke-dasharray="4 3"/>
+  <text class="lbl" x="752" y="383" text-anchor="end">scheduled refresh</text>
+
+  <rect class="box" x="620" y="400" width="280" height="76" rx="8"/>
+  <text class="t" x="760" y="424" text-anchor="middle">Power BI dashboard</text>
+  <text class="s" x="760" y="443" text-anchor="middle">refreshes every 2 h, 9:00 to 17:00 ET</text>
+  <text class="s" x="760" y="461" text-anchor="middle">the app estimates when a load shows</text>
+
+  <!-- App to stores -->
+  <line class="ln" x1="540" y1="68" x2="618" y2="68" marker-end="url(#arrow)"/>
+  <text class="lbl" x="579" y="61" text-anchor="middle">SQLAlchemy</text>
+  <line class="ln" x1="540" y1="180" x2="618" y2="180" marker-end="url(#arrow)"/>
+  <text class="lbl" x="579" y="173" text-anchor="middle">files</text>
+  <line class="ln" x1="540" y1="300" x2="618" y2="300" marker-end="url(#arrow)"/>
+  <text class="lbl" x="579" y="293" text-anchor="middle">pyodbc</text>
+</svg>
+<p class="caption">The app writes to three places. It never talks to Power BI: Power BI reads PBI on its own schedule.</p>
+</div>
+
+<h2>How a request travels</h2>
+<ol>
+  <li>The browser opens <code>http://ynbbstvwp03:8070/fileupload/</code>. Port 8070 belongs to the IIS site binding, not to the app.</li>
+  <li>IIS signs the user in with Windows Authentication and passes the login in <code>REMOTE_USER</code>.</li>
+  <li>wfastcgi loads <code>run.app</code>, as <code>web.config</code> says. <code>PrefixMiddleware</code> strips <code>/fileupload</code> from the path and redirects anything outside it.</li>
+  <li><code>login_required</code> looks the login up in <code>InternalUpload.Users</code>. The person also needs a role in the <code>wave_refresh</code> module. Anyone else gets the Request Access page, and the attempt is logged as <code>ACCESS_DENIED</code>.</li>
+  <li>The page is rendered on the server. Its JavaScript then calls the JSON API for totals, history and rules, and for uploads.</li>
+</ol>
+
+<h2>Code map</h2>
+<table>
+  <tr><th>File</th><th>Job</th></tr>
+  <tr><td><code>run.py</code></td><td>WSGI entry point (<code>run.app</code>) and the URL prefix middleware. <code>python run.py</code> starts a local server on 127.0.0.1:5016.</td></tr>
+  <tr><td><code>web.config</code></td><td>Tells IIS to send every request to wfastcgi. Sets the environment to production and the prefix to <code>/fileupload</code>, and allows uploads up to 50 MB.</td></tr>
+  <tr><td><code>app/__init__.py</code></td><td><code>create_app</code>: loads settings, starts the file log, connects SQLAlchemy, registers the blueprints and the error handlers.</td></tr>
+  <tr><td><code>app/config.py</code></td><td>Every setting, each read from <code>FILEUPLOAD_&lt;name&gt;</code>. Separate classes for production, development and tests.</td></tr>
+  <tr><td><code>app/views.py</code></td><td>The page (<code>/wave-refresh</code>). <code>/</code> redirects to it.</td></tr>
+  <tr><td><code>app/api/wave_refresh.py</code></td><td><code>/status</code> and <code>/upload</code>, plus the December SL5 check after each upload.</td></tr>
+  <tr><td><code>app/api/special_rules.py</code></td><td>List, add, change and delete special rules, with the editor check.</td></tr>
+  <tr><td><code>app/utils/wave_refresh.py</code></td><td>Reads and checks the workbook, archives it, loads and merges it in PBI, reads totals, and estimates when Power BI shows the load. The Savings Tracker has an identical copy.</td></tr>
+  <tr><td><code>app/utils/special_rules.py</code></td><td>Rule checks and SQL, and the year-end rule's window and rule.</td></tr>
+  <tr><td><code>app/utils/decorators.py</code></td><td>Sign-in and the access check.</td></tr>
+  <tr><td><code>app/utils/activity.py</code>, <code>etl_health.py</code></td><td>Write the activity log and the run history.</td></tr>
+  <tr><td><code>app/utils/log_file.py</code></td><td>A log file several IIS processes can append to without losing lines.</td></tr>
+  <tr><td><code>app/models/</code></td><td>SQLAlchemy models for <code>Users</code>, <code>UserRoles</code>, <code>UserActivityLog</code> and <code>ETLHealth</code>.</td></tr>
+  <tr><td><code>app/templates/</code>, <code>app/static/</code></td><td><code>wave_refresh.html</code> holds the page and its JavaScript. Also <code>base.html</code>, <code>access_denied.html</code> and <code>app.css</code>.</td></tr>
+  <tr><td><code>migration/</code></td><td>SQL that creates the InternalUpload tables and adds the SpecialRules <code>Comment</code> column.</td></tr>
+  <tr><td><code>set_server_path.py</code></td><td>Writes the server's real folder into <code>web.config</code>'s <code>scriptProcessor</code>.</td></tr>
+  <tr><td><code>tests/test_app.py</code></td><td>The pytest suite (149 tests).</td></tr>
+</table>
+
+<h2>Endpoints</h2>
+<p>All paths sit under <code>/fileupload</code>. Everything needs a <code>wave_refresh</code> role.</p>
+<table>
+  <tr><th>Method and path</th><th>What it does</th><th>Who</th></tr>
+  <tr><td><code>GET /wave-refresh</code></td><td>The page</td><td>Everyone with access</td></tr>
+  <tr><td><code>GET /api/wave-refresh/status</code></td><td>Current totals, the last 10 loads, and when Power BI will show a load</td><td>Everyone with access</td></tr>
+  <tr><td><code>POST /api/wave-refresh/upload</code></td><td><code>mode=validate</code> checks the file. <code>mode=refresh</code> also loads it.</td><td>Everyone with access. Loading needs <code>WAVE_REFRESH_ENABLED</code> on.</td></tr>
+  <tr><td><code>GET /api/wave-refresh/special-rules</code></td><td>The special rules</td><td>Everyone with access</td></tr>
+  <tr><td><code>POST /api/wave-refresh/special-rules</code></td><td>Add a rule</td><td>Editors only</td></tr>
+  <tr><td><code>POST /api/wave-refresh/special-rules/&lt;id&gt;</code></td><td>Change a rule (not its Initiative ID)</td><td>Editors only</td></tr>
+  <tr><td><code>POST /api/wave-refresh/special-rules/&lt;id&gt;/delete</code></td><td>Delete a rule</td><td>Editors only</td></tr>
+</table>
+
+<h2>What an upload does</h2>
+<div class="flows">
+  <div>
+    <h3>Check File Only</h3>
+    <ol>
+      <li>Read and check the workbook. This step doesn't touch any database.</li>
+      <li>Read the date of the data already in PBI, without changing anything, and refuse an older file.</li>
+      <li>Record <code>FILE_VALIDATE</code> in the activity log.</li>
+      <li>List initiatives with a December 2026 SL5 Date.</li>
+    </ol>
+  </div>
+  <div>
+    <h3>Upload &amp; Refresh</h3>
+    <ol>
+      <li>Read and check the workbook.</li>
+      <li>Save the exact bytes to <code>WaveExport</code> and check the copy against the upload's SHA-256.</li>
+      <li>In one PBI transaction: take the <code>WaveL5.refresh</code> lock, refuse an older file, read totals, replace <code>Initiatives_stg</code>, run <code>sp_MergeInitiativesFromStage</code>, read totals again, commit. Any failure rolls all of it back.</li>
+      <li>Record <code>FILE_REFRESH</code> in the activity log and a row in <code>ETLHealth</code>.</li>
+      <li>Estimate when Power BI shows it, then list the December SL5 initiatives.</li>
+    </ol>
+  </div>
+</div>
+<p>The workbook checks cover:</p>
+<ul>
+  <li>An <code>initiative</code> tab with the required columns.</li>
+  <li>L0 to L5 rows only. Submitted stages become SL1 to SL5.</li>
+  <li>Unique whole-number IDs, and text short enough for the staging columns.</li>
+  <li>A creation date that is not in the future and not more than 10 days old.</li>
+</ul>
+<p>Money is converted from Wave's millions to dollars.</p>
+
+<h2>Design decisions</h2>
+<div class="callout"><strong>PBI is production and has no test copy.</strong> Every load changes the live dashboard. Most of the choices below follow from that.</div>
+<dl>
+  <dt>All or nothing</dt>
+  <dd>Staging, the merge and both totals reads run in one transaction. A failed load leaves PBI as it was. The application lock is shared with <code>refresh_wave.py</code>, so two loads can never merge at the same time. Staging is cleared with <code>DELETE</code> rather than <code>TRUNCATE</code>, so the account needs no ALTER permission.</dd>
+
+  <dt>Never go backwards</dt>
+  <dd>The app refuses a file older than the data already loaded, older than 10 days, or dated in the future.</dd>
+
+  <dt>The date comes from inside the file</dt>
+  <dd>Every date check uses the time the export was created, read from inside the file. The filename is never read, so renaming a file changes nothing.</dd>
+
+  <dt>Record keeping never changes the answer</dt>
+  <dd>The activity log, the ETL health row, the file log and the December SL5 check all run after the load. If one of them fails, it writes a log line or adds a warning. A load that reached PBI always reports its real result.</dd>
+
+  <dt>Two ways to reach the database</dt>
+  <dd>SQLAlchemy models cover the app's own tables. PBI is reached with plain pyodbc, so the code controls the transaction, the lock and the merge procedure directly.</dd>
+
+  <dt>One Wave module in two apps</dt>
+  <dd><code>app/utils/wave_refresh.py</code> is byte-for-byte the same file as the Savings Tracker's copy, so the load rules can't drift apart. Keep it that way until one app is retired: change both copies together and compare them.</dd>
+
+  <dt>Loading is off when running locally</dt>
+  <dd>The development settings still point at the production PBI, so <strong>Upload &amp; Refresh</strong> is off there unless <code>.env</code> turns it on. The tests use an in-memory SQLite database and fake every PBI call.</dd>
+
+  <dt>Who gets in</dt>
+  <dd>
+    <ul>
+      <li>Only Windows Authentication identifies a user. The <code>X-Remote-User</code> header is ignored, because any client can send it.</li>
+      <li>Only people listed in <code>InternalUpload.Users</code> get in, and nobody is added on first visit.</li>
+      <li>Only the logins in <code>FILEUPLOAD_SPECIAL_RULES_EDITORS</code> (default <code>dli2</code>) may change special rules.</li>
+    </ul>
+  </dd>
+
+  <dt>Requests are protected</dt>
+  <dd>
+    <ul>
+      <li>Every change carries a per-session token: the upload as a form field, rule changes as an <code>X-CSRF-Token</code> header.</li>
+      <li>If the environment isn't set, the app treats it as production, so the development sign-in shortcut can't turn on by accident.</li>
+      <li><code>web.config</code> sets the environment, so a <code>.env</code> copied from a PC can't change it on the server.</li>
+      <li>The local server only listens on 127.0.0.1.</li>
+    </ul>
+  </dd>
+
+  <dt>Setting names have their own prefix</dt>
+  <dd>Every setting is read as <code>FILEUPLOAD_&lt;name&gt;</code>, so a variable that another app on the server sets can't change this one. When a setting is in more than one place, this order wins, highest first:
+    <ol>
+      <li><code>web.config</code> <code>&lt;appSettings&gt;</code></li>
+      <li>Windows environment variables</li>
+      <li><code>.env</code></li>
+      <li>The default in <code>app/config.py</code></li>
+    </ol>
+  </dd>
+
+  <dt>Every change is a POST</dt>
+  <dd>Where IIS's WebDAV module is installed, it answers PUT and DELETE itself before the request reaches the app. So rule changes and deletes use POST.</dd>
+
+  <dt>A log file shared by several processes</dt>
+  <dd>IIS can run several copies of the app. The log file is opened in a true-append mode so their lines don't overwrite each other. It doesn't rotate, because Windows can't rename a file that another process has open.</dd>
+
+  <dt>Few dependencies</dt>
+  <dd>The workbook is read with openpyxl, not pandas, to keep the server install small. Package versions match the Savings Tracker.</dd>
+
+  <dt>Special rules are checked before saving</dt>
+  <dd>
+    <ul>
+      <li>The Initiative ID must exist in <code>SCSSaving.Initiatives</code>, and an initiative can have only one rule.</li>
+      <li>Rule Code must be <code>Full</code> or a month from <code>01</code> to <code>12</code>. The dashboard views' month arithmetic depends on that.</li>
+      <li>A rule's Initiative ID can't be changed once the rule exists.</li>
+      <li>Every change, and every refused attempt, goes in the activity log.</li>
+    </ul>
+  </dd>
+</dl>
+
+<h2>Ports and settings</h2>
+<table>
+  <tr><th>What</th><th>Where it is set</th></tr>
+  <tr><td>Server port 8070</td><td>The IIS site's <strong>binding</strong>, not the app's code or <code>web.config</code>. Under IIS the app never opens a port itself: IIS listens and hands each request to wfastcgi. To change it: IIS Manager → Sites → the File Upload site → <em>Bindings…</em> → edit the http binding's port. Then allow the new port through the server firewall.</td></tr>
+  <tr><td>Local port 5016</td><td><code>FILEUPLOAD_PORT</code> in <code>.env</code>, read by <code>run.py</code>. Used only by <code>python run.py</code>.</td></tr>
+  <tr><td>URL prefix <code>/fileupload</code></td><td><code>FILEUPLOAD_URL_PREFIX</code>, set in <code>web.config</code></td></tr>
+  <tr><td>Databases, archive folder, Power BI schedule, editors</td><td><code>FILEUPLOAD_*</code> settings: defaults in <code>app/config.py</code>, overrides in <code>.env</code> or <code>web.config</code>. The README's Settings section lists them all.</td></tr>
+</table>
+
+</main>
+</body>
+</html>
