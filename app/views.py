@@ -9,6 +9,7 @@ from app.api.wave_refresh import CSRF_SESSION_KEY
 from app.models import WAVE_REFRESH
 from app.utils.activity import ACCESS_DENIED, PAGE_VIEW, log_activity
 from app.utils.decorators import login_required
+from app.utils.special_rules import COMMENT_LIMIT, RULE_CODES, YEAR_RANGE, can_edit_rules, year_end_settings
 from app.utils.wave_refresh import PowerBiSchedule, target_label
 
 main_bp = Blueprint('main', __name__)
@@ -48,4 +49,9 @@ def wave_refresh():
         pbi_report_url=config['WAVE_PBI_REPORT_URL'],
         pbi_schedule_text=PowerBiSchedule.from_config(config).describe(),
         refresh_enabled=config['WAVE_REFRESH_ENABLED'],
+        can_edit_rules=can_edit_rules(user, config),
+        rule_codes=RULE_CODES,
+        rule_year_range=YEAR_RANGE,
+        rule_comment_limit=COMMENT_LIMIT,
+        year_end=year_end_settings(),
     )

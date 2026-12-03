@@ -479,7 +479,7 @@ class PowerBiSchedule:
         schedule = cls(
             first_refresh=_clock(config.get('WAVE_PBI_FIRST_REFRESH', '09:00')),
             last_refresh=_clock(config.get('WAVE_PBI_LAST_REFRESH', '17:00')),
-            interval=timedelta(minutes=int(config.get('WAVE_PBI_REFRESH_INTERVAL_MINUTES', 60))),
+            interval=timedelta(minutes=int(config.get('WAVE_PBI_REFRESH_INTERVAL_MINUTES', 120))),
             publish_delay=timedelta(minutes=int(config.get('WAVE_PBI_PUBLISH_MINUTES', 15))),
             lead=timedelta(minutes=int(config.get('WAVE_PBI_LEAD_MINUTES', 15))),
         )

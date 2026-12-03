@@ -95,10 +95,14 @@ class Config:
     # Power BI dataset refresh schedule (Eastern), used to estimate when a Wave load shows on the report.
     WAVE_PBI_FIRST_REFRESH = setting('WAVE_PBI_FIRST_REFRESH', '09:00')
     WAVE_PBI_LAST_REFRESH = setting('WAVE_PBI_LAST_REFRESH', '17:00')
-    WAVE_PBI_REFRESH_INTERVAL_MINUTES = int(setting('WAVE_PBI_REFRESH_INTERVAL_MINUTES', '60'))
+    # Every 2 hours since 2026-11-19: refreshes at 9, 11, 1, 3 and 5.
+    WAVE_PBI_REFRESH_INTERVAL_MINUTES = int(setting('WAVE_PBI_REFRESH_INTERVAL_MINUTES', '120'))
     WAVE_PBI_PUBLISH_MINUTES = int(setting('WAVE_PBI_PUBLISH_MINUTES', '15'))
     # 5 fits every example the user gave: a load done at 10:50 shows at 11:15, one done at 9:55 at 11:15.
     WAVE_PBI_LEAD_MINUTES = int(setting('WAVE_PBI_LEAD_MINUTES', '5'))
+    # Windows logins, comma-separated, that may add, change and delete SCSSaving.SpecialRules
+    # rows on the Wave File page. Everyone else with Wave access sees the table read-only.
+    SPECIAL_RULES_EDITORS = setting('SPECIAL_RULES_EDITORS', 'dli2')
 
 
 class ProductionConfig(Config):

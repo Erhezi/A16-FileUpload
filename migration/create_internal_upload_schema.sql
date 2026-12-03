@@ -3,7 +3,8 @@
 
    One row per user action in the File Upload app. Safe to re-run.
 
-   ActivityType  PAGE_VIEW | ACCESS_DENIED | FILE_VALIDATE | FILE_REFRESH
+   ActivityType  PAGE_VIEW | ACCESS_DENIED | FILE_VALIDATE | FILE_REFRESH |
+                 SPECIAL_RULE_ADD | SPECIAL_RULE_UPDATE | SPECIAL_RULE_DELETE
    Status        success | failed | denied
    Username      Windows login. No foreign key to InternalUpload.Users, so refused
                  attempts by people who are not on the list are kept too.

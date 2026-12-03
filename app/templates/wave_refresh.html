@@ -102,7 +102,47 @@
     .result-facts .status-badge { margin: 0 .3rem .3rem 0; }
     .change-up { color: var(--success-color); font-weight: 600; }
     .change-down { color: var(--danger-color); font-weight: 600; }
-    .history-file { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .history-file { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    /* ── Refresh history and special rules, side by side ── */
+    .split-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: .5rem;
+        min-height: 50px;
+        padding-top: .5rem;
+        padding-bottom: .5rem;
+    }
+    .split-header .btn { padding: .2rem .7rem; font-size: .8rem; }
+    /* Both tables stop at 400px and scroll, keeping their header row in view. */
+    .table-scroll { max-height: 400px; overflow-y: auto; }
+    .table-scroll thead th { position: sticky; top: 0; z-index: 2; }
+    .rule-name {
+        max-width: 220px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: .75rem;
+        color: var(--text-muted);
+    }
+    .rule-name.missing { color: var(--warning-color); }
+    /* The full comment opens in a popover from the icon in the Comment column. */
+    .popover.rule-comment-popover { --bs-popover-max-width: 360px; }
+    .rule-comment-popover .popover-body { white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow-y: auto; }
+    .rule-action { color: var(--monte-blue); }
+    .rule-action.delete { color: var(--danger-color); }
+    .rule-action:hover { color: var(--monte-navy); }
+    #rulesNotice:not(:empty) { padding: .6rem .75rem 0; }
+    #rulesNotice .alert { margin-bottom: .6rem; padding: .45rem .75rem; }
+    #ruleError .alert { margin-bottom: 0; }
+
+    /* ── Year-end SL5 check, in the upload result ── */
+    .year-end-box { margin-top: 1rem; border: 1px solid var(--warning-color); border-radius: 6px; background: #FEF9EE; overflow: hidden; }
+    .year-end-box .year-end-title { padding: .6rem .85rem; font-size: .85rem; color: #7A4A06; }
+    .year-end-box .table-scroll { max-height: 320px; background: #FFFFFF; }
+    .year-end-name { min-width: 220px; white-space: normal; }
+    .status-other { background-color: #FEF9EE; color: #7A4A06; }
 </style>
 {% endblock %}
 
@@ -180,23 +220,70 @@
         </a>
     </div>
 
-    <!-- Recent Refreshes -->
-    <div class="card">
-        <div class="card-header">
-            <i class="fas fa-clock-rotate-left"></i> Recent Refreshes
-        </div>
-        <div class="card-body p-0">
-            <div class="table-responsive">
-                <table class="table table-hover align-middle mb-0">
-                    <thead>
-                        <tr><th>When</th><th>By</th><th>File</th><th class="text-end">Initiatives</th><th>Result</th></tr>
-                    </thead>
-                    <tbody id="historyBody">
-                        <tr><td colspan="5" class="text-center text-muted py-4">Loading...</td></tr>
-                    </tbody>
-                </table>
+    <div class="row g-3">
+        <!-- Recent Refreshes -->
+        <div class="col-xl-6 d-flex">
+            <div class="card flex-fill">
+                <div class="card-header split-header">
+                    <span><i class="fas fa-clock-rotate-left"></i> Recent Refreshes</span>
+                </div>
+                <div class="card-body p-0">
+                    <div class="table-responsive table-scroll">
+                        <table class="table table-hover align-middle mb-0">
+                            <thead>
+                                <tr><th>When</th><th>By</th><th>File</th><th class="text-end">Initiatives</th><th>Result</th></tr>
+                            </thead>
+                            <tbody id="historyBody">
+                                <tr><td colspan="5" class="text-center text-muted py-4">Loading...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
             </div>
         </div>
+
+        <!-- Special Rules (SCSSaving.SpecialRules) -->
+        <div class="col-xl-6 d-flex">
+            <div class="card flex-fill">
+                <div class="card-header split-header">
+                    <span><i class="fas fa-sliders"></i> Special Rules</span>
+                    {% if can_edit_rules %}
+                    <button type="button" class="btn btn-light" onclick="openRuleEditor()">
+                        <i class="fas fa-plus"></i> Add Rule
+                    </button>
+                    {% endif %}
+                </div>
+                <div class="card-body p-0">
+                    <div id="rulesNotice"></div>
+                    <div class="table-responsive table-scroll">
+                        <table class="table table-hover align-middle mb-0">
+                            <thead>
+                                <tr>
+                                    <th>Initiative</th><th>Year</th><th>Rule</th><th class="text-end">Value Est.</th><th class="text-center">Comment</th>
+                                    {% if can_edit_rules %}<th class="text-end"><span class="visually-hidden">Actions</span></th>{% endif %}
+                                </tr>
+                            </thead>
+                            <tbody id="rulesBody">
+                                <tr><td colspan="6" class="text-center text-muted py-4">Loading...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+                <div class="card-footer bg-white small text-muted">
+                    A rule replaces an initiative's SL5 year-month in the savings views with its Year and Rule
+                    (a month, or Full for the whole year). Changes reach Power BI at its next scheduled refresh.
+                    {% if not can_edit_rules %}<strong>Read-only for your account.</strong>{% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Year-end rule note -->
+    <div class="alert alert-warning mt-3 mb-0" id="yearEndNote">
+        <i class="fas fa-calendar-day me-1"></i><strong>Special note:</strong>
+        initiatives with an SL5 Date from {{ year_end.label }} are adjusted by hand to take a special rule of
+        Year <strong>{{ year_end.year }}</strong>, Rule <strong>{{ year_end.rule_label }}</strong>.
+        Each uploaded file is checked for them, and any it has are listed under the upload result.
     </div>
 </div>
 
@@ -221,6 +308,84 @@
         </div>
     </div>
 </div>
+
+{% if can_edit_rules %}
+<!-- Add / Edit Special Rule Modal -->
+<div class="modal fade" id="ruleModal" tabindex="-1">
+    <div class="modal-dialog">
+        <form class="modal-content" id="ruleForm" novalidate onsubmit="saveRule(event)">
+            <div class="modal-header">
+                <h5 class="modal-title" id="ruleModalTitle">Add Special Rule</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div class="row g-3">
+                    <div class="col-sm-6">
+                        <label for="ruleInitiative" class="form-label">Initiative ID</label>
+                        <input id="ruleInitiative" type="number" class="form-control" min="1" step="1" required>
+                        <div class="form-text d-none" id="ruleInitiativeHelp">
+                            Can't be changed. To move the rule, delete it and add a new one.
+                        </div>
+                    </div>
+                    <div class="col-sm-6">
+                        <label for="ruleValue" class="form-label">Value Estimated ($)</label>
+                        <input id="ruleValue" type="number" class="form-control" step="0.01" required>
+                    </div>
+                    <div class="col-sm-6">
+                        <label for="ruleYear" class="form-label">Year</label>
+                        <input id="ruleYear" type="number" class="form-control" step="1" required
+                               min="{{ rule_year_range[0] }}" max="{{ rule_year_range[1] }}">
+                    </div>
+                    <div class="col-sm-6">
+                        <label for="ruleCode" class="form-label">Rule Code</label>
+                        <select id="ruleCode" class="form-select">
+                            {% for code, label in rule_codes.items() %}
+                            <option value="{{ code }}">{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-12">
+                        <label for="ruleComment" class="form-label">Comment</label>
+                        <textarea id="ruleComment" class="form-control" rows="3" maxlength="{{ rule_comment_limit }}"
+                                  placeholder="Why this initiative needs a rule"></textarea>
+                    </div>
+                </div>
+                <small class="text-muted d-block mt-2" id="ruleStamps"></small>
+                <div id="ruleError" class="mt-3"></div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="submit" class="btn btn-primary" id="ruleSaveButton">
+                    <i class="fas fa-floppy-disk"></i> Save
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Delete Special Rule Modal -->
+<div class="modal fade" id="ruleDeleteModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">Delete Special Rule</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <p class="mb-2">Delete the rule for <strong id="ruleDeleteLabel"></strong>?</p>
+                <p class="text-muted mb-0">The savings views go back to using the initiative's own SL5 date.</p>
+                <div id="ruleDeleteError" class="mt-3"></div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-danger" id="ruleDeleteButton" onclick="confirmRuleDelete()">
+                    <i class="fas fa-trash"></i> Delete
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
 {% endblock %}
 
 {% block extra_js %}
@@ -229,7 +394,16 @@
     const WAVE_UPLOAD_URL = "{{ url_for('wave_refresh.upload_export') }}";
     const WAVE_CSRF_TOKEN = "{{ csrf_token }}";
     const WAVE_REFRESH_ENABLED = {{ refresh_enabled|tojson }};
+    const RULES_URL = "{{ url_for('wave_refresh.list_special_rules') }}";
+    const RULES_CAN_EDIT = {{ can_edit_rules|tojson }};
+    const RULE_CODES = {{ rule_codes|tojson }};
+    const RULES_COLUMNS = RULES_CAN_EDIT ? 6 : 5;
+    const YEAR_END = {{ year_end|tojson }};
     const exactCurrency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+    let specialRules = [];
+    let editingRule = null;   // The rule the editor is changing; null when adding.
+    let deletingRule = null;
+    let yearEndInitiatives = null;  // From the latest file that passed its checks; null otherwise.
 
     function escapeHtml(value) {
         return String(value ?? '').replace(/[&<>"']/g, ch => (
@@ -358,7 +532,7 @@
                 : `<span class="status-badge status-rejected" title="${escapeHtml(item.message)}">Failed</span>`;
             return `<tr>
                 <td class="text-nowrap">${formatDateTime(item.started_at)}</td>
-                <td>${escapeHtml(item.started_by)}</td>
+                <td class="text-nowrap">${escapeHtml(item.started_by)}</td>
                 <td class="history-file" title="${escapeHtml(item.file_name)}">${escapeHtml(item.file_name || '—')}</td>
                 <td class="text-end">${escapeHtml(item.rows ?? '—')}</td>
                 <td>${badge}${ok ? '' : ` <span class="text-muted small">${escapeHtml(item.message)}</span>`}</td>
@@ -389,11 +563,86 @@
                 <dt>${data.status === 'refreshed' ? 'Replaced load' : 'Current load'}</dt><dd>${previous}</dd>
             </dl>`;
         }
+        yearEndInitiatives = Array.isArray(data.year_end_initiatives) ? data.year_end_initiatives : null;
+        if (yearEndInitiatives) html += '<div id="yearEndPanel"></div>';
         if ((data.warnings || []).length) {
             html += `<div class="alert alert-warning mt-3 mb-0"><strong>Please review:</strong>
                 <ul>${data.warnings.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul></div>`;
         }
         document.getElementById('uploadResult').innerHTML = html;
+        renderYearEnd();
+    }
+
+    // ── Year-end SL5 check ──
+
+    function yearEndRuleCode() {
+        return `${YEAR_END.year}-${YEAR_END.rule_code}`;
+    }
+
+    // The rule column uses the live rules table, so it changes as soon as a rule is added.
+    function yearEndRuleCell(item) {
+        const rule = specialRules.find(r => Number(r.initiative_id) === Number(item.initiative_id));
+        if (rule) {
+            const code = `${rule.year}-${rule.rule_code}`;
+            const same = code.toLowerCase() === yearEndRuleCode().toLowerCase();
+            const edit = RULES_CAN_EDIT && !same
+                ? ` <button type="button" class="btn btn-link p-1 rule-action" title="Edit this rule" onclick="openRuleEditor(${Number(rule.record_id)})"><i class="fas fa-pen"></i></button>`
+                : '';
+            return same
+                ? `<span class="status-badge status-approved">Has ${escapeHtml(code)}</span>`
+                : `<span class="status-badge status-other" title="This initiative already has a different rule">Has ${escapeHtml(code)}</span>${edit}`;
+        }
+        if (item.loaded === false) {
+            return '<span class="small text-muted">Not loaded yet. Upload &amp; Refresh first.</span>';
+        }
+        if (!RULES_CAN_EDIT) return '<span class="small text-muted">No rule yet</span>';
+        return `<button type="button" class="btn btn-sm btn-outline-primary text-nowrap" onclick="quickAddYearEndRule(${Number(item.initiative_id)})">
+            <i class="fas fa-plus me-1"></i>Add ${escapeHtml(yearEndRuleCode())} rule</button>`;
+    }
+
+    function renderYearEnd() {
+        const panel = document.getElementById('yearEndPanel');
+        if (!panel || !yearEndInitiatives) return;
+        if (!yearEndInitiatives.length) {
+            panel.innerHTML = `<div class="small text-muted mt-3"><i class="fas fa-calendar-check me-1"></i>
+                No initiative in this file has an SL5 Date from ${escapeHtml(YEAR_END.label)}.</div>`;
+            return;
+        }
+        const count = yearEndInitiatives.length;
+        const rows = yearEndInitiatives.map(item => `<tr>
+            <td><strong>${escapeHtml(item.initiative_id)}</strong><div class="small text-muted">${escapeHtml(item.stage || '')}</div></td>
+            <td class="year-end-name">${escapeHtml(item.initiative_name)}</td>
+            <td class="text-nowrap">${formatDate(item.sl5_date)}</td>
+            <td class="text-end text-nowrap">${exactCurrency.format(Number(item.nbr) || 0)}</td>
+            <td class="text-end">${yearEndRuleCell(item)}</td>
+        </tr>`).join('');
+        panel.innerHTML = `<div class="year-end-box">
+            <div class="year-end-title">
+                <i class="fas fa-calendar-day me-1"></i><strong>${count} initiative${count === 1 ? '' : 's'}
+                with an SL5 Date from ${escapeHtml(YEAR_END.label)}.</strong>
+                Each takes a special rule of Year ${escapeHtml(YEAR_END.year)}, Rule ${escapeHtml(YEAR_END.rule_code)}.
+            </div>
+            <div class="table-responsive table-scroll">
+                <table class="table table-hover align-middle mb-0">
+                    <thead><tr><th>Initiative</th><th>Description</th><th>SL5 Date</th><th class="text-end">NBR</th><th class="text-end">Special Rule</th></tr></thead>
+                    <tbody>${rows}</tbody>
+                </table>
+            </div>
+        </div>`;
+    }
+
+    // Opens the rule editor filled in for the year-end rule, to review and save.
+    function quickAddYearEndRule(initiativeId) {
+        const item = (yearEndInitiatives || []).find(entry => Number(entry.initiative_id) === initiativeId);
+        if (!item) return;
+        openRuleEditor(undefined, {
+            initiative_id: item.initiative_id,
+            year: YEAR_END.year,
+            rule_code: YEAR_END.rule_code,
+            value_estimated: item.nbr,
+            comment: `Year-end rule: SL5 Date ${formatDate(item.sl5_date)} falls between ${formatDate(YEAR_END.start)} `
+                + `and ${formatDate(YEAR_END.end)}, so the SL5 Year Month is set to ${yearEndRuleCode()}.`,
+        });
     }
 
     async function loadWaveStatus({ keepTotals = false } = {}) {
@@ -478,12 +727,225 @@
         }
     }
 
+    // ── Special rules ──
+
+    function errorAlert(data) {
+        const details = (data.details || []).map(item => `<li>${escapeHtml(item)}</li>`).join('');
+        return `<div class="alert alert-danger">
+            <i class="fas fa-triangle-exclamation me-1"></i>${escapeHtml(data.error || data.message || 'Unexpected response.')}
+            ${details ? `<ul>${details}</ul>` : ''}
+        </div>`;
+    }
+
+    // Parses any reply, including an HTML error page from IIS.
+    async function readJson(response) {
+        try {
+            return await response.json();
+        } catch (parseError) {
+            return { error: `The server returned an unexpected response (status ${response.status}).` };
+        }
+    }
+
+    function ruleRow(rule) {
+        const id = Number(rule.record_id);
+        const name = rule.initiative_name
+            ? `<div class="rule-name" title="${escapeHtml(rule.initiative_name)}">${escapeHtml(rule.initiative_name)}</div>`
+            : '<div class="rule-name missing" title="This rule changes nothing until the initiative is loaded">Not in the loaded initiatives</div>';
+        const actions = RULES_CAN_EDIT
+            ? `<td class="text-end text-nowrap">
+                   <button type="button" class="btn btn-link p-1 rule-action" title="Edit" onclick="openRuleEditor(${id})"><i class="fas fa-pen"></i></button>
+                   <button type="button" class="btn btn-link p-1 rule-action delete" title="Delete" onclick="requestRuleDelete(${id})"><i class="fas fa-trash"></i></button>
+               </td>`
+            : '';
+        const comment = rule.comment
+            ? `<button type="button" class="btn btn-link p-1 rule-action rule-comment-button" data-record-id="${id}" aria-label="Show comment"><i class="fas fa-comment-dots"></i></button>`
+            : '<span class="text-muted">—</span>';
+        return `<tr>
+            <td><strong>${escapeHtml(rule.initiative_id)}</strong>${name}</td>
+            <td>${escapeHtml(rule.year)}</td>
+            <td title="${escapeHtml(RULE_CODES[rule.rule_code] || '')}">${escapeHtml(rule.rule_code)}</td>
+            <td class="text-end text-nowrap">${exactCurrency.format(Number(rule.value_estimated) || 0)}</td>
+            <td class="text-center">${comment}</td>
+            ${actions}
+        </tr>`;
+    }
+
+    function commentButtons() {
+        return document.querySelectorAll('#rulesBody .rule-comment-button');
+    }
+
+    function hideCommentPopovers(except) {
+        commentButtons().forEach(button => {
+            if (button !== except) bootstrap.Popover.getInstance(button)?.hide();
+        });
+    }
+
+    // One popover per comment icon. The comment goes in as text, never as HTML.
+    function attachCommentPopovers() {
+        commentButtons().forEach(button => {
+            const rule = findRule(Number(button.dataset.recordId));
+            if (!rule) return;
+            new bootstrap.Popover(button, {
+                trigger: 'click',
+                placement: 'left',
+                title: `Initiative ${rule.initiative_id}`,
+                content: rule.comment,
+                customClass: 'rule-comment-popover',
+            });
+        });
+    }
+
+    function renderSpecialRules(error) {
+        const body = document.getElementById('rulesBody');
+        const message = text => `<tr><td colspan="${RULES_COLUMNS}" class="text-center text-muted py-4">${text}</td></tr>`;
+        commentButtons().forEach(button => bootstrap.Popover.getInstance(button)?.dispose());
+        if (error) {
+            body.innerHTML = message(escapeHtml(error));
+        } else if (!specialRules.length) {
+            body.innerHTML = message('No special rules.');
+        } else {
+            body.innerHTML = specialRules.map(ruleRow).join('');
+            attachCommentPopovers();
+        }
+    }
+
+    async function loadSpecialRules() {
+        try {
+            const response = await fetch(RULES_URL, { credentials: 'same-origin' });
+            const data = await readJson(response);
+            if (!response.ok) throw new Error(data.error || `Status ${response.status}`);
+            specialRules = data.rules || [];
+            renderSpecialRules();
+        } catch (error) {
+            renderSpecialRules(error.message);
+        }
+        renderYearEnd();
+    }
+
+    function showRulesNotice(message) {
+        document.getElementById('rulesNotice').innerHTML = `<div class="alert alert-success alert-dismissible small">
+            <i class="fas fa-circle-check me-1"></i>${escapeHtml(message)}
+            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+        </div>`;
+    }
+
+    function findRule(recordId) {
+        return specialRules.find(rule => Number(rule.record_id) === recordId) || null;
+    }
+
+    // recordId edits that rule; without it a new rule starts from `preset` or blank.
+    function openRuleEditor(recordId, preset) {
+        editingRule = recordId === undefined ? null : findRule(recordId);
+        const rule = editingRule || preset || {
+            initiative_id: '', year: String(new Date().getFullYear()), rule_code: 'Full', value_estimated: '', comment: ''
+        };
+        document.getElementById('ruleModalTitle').textContent = editingRule ? `Edit Special Rule ${editingRule.record_id}` : 'Add Special Rule';
+        // A rule's initiative is fixed once it exists; only a new rule takes an ID.
+        const initiative = document.getElementById('ruleInitiative');
+        initiative.value = rule.initiative_id;
+        initiative.disabled = Boolean(editingRule);
+        document.getElementById('ruleInitiativeHelp').classList.toggle('d-none', !editingRule);
+        document.getElementById('ruleYear').value = rule.year;
+        document.getElementById('ruleCode').value = rule.rule_code in RULE_CODES ? rule.rule_code : 'Full';
+        document.getElementById('ruleValue').value = rule.value_estimated === '' ? '' : Number(rule.value_estimated);
+        document.getElementById('ruleComment').value = rule.comment || '';
+        document.getElementById('ruleStamps').textContent = editingRule
+            ? `Created ${formatDateTime(editingRule.created_at)} · last changed ${formatDateTime(editingRule.updated_at)}`
+            : '';
+        document.getElementById('ruleError').innerHTML = '';
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('ruleModal')).show();
+    }
+
+    function setRuleBusy(button, busy, label) {
+        if (!button.dataset.label) button.dataset.label = button.innerHTML;
+        button.disabled = busy;
+        button.innerHTML = busy ? `<span class="spinner-border spinner-border-sm me-1"></span>${label}` : button.dataset.label;
+    }
+
+    async function postRule(url, payload) {
+        const response = await fetch(url, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': WAVE_CSRF_TOKEN },
+            body: JSON.stringify(payload || {}),
+        });
+        return { ok: response.ok, data: await readJson(response) };
+    }
+
+    async function saveRule(event) {
+        event.preventDefault();
+        const button = document.getElementById('ruleSaveButton');
+        const payload = {
+            initiative_id: editingRule ? editingRule.initiative_id : document.getElementById('ruleInitiative').value,
+            year: document.getElementById('ruleYear').value,
+            rule_code: document.getElementById('ruleCode').value,
+            value_estimated: document.getElementById('ruleValue').value,
+            comment: document.getElementById('ruleComment').value,
+        };
+        const url = editingRule ? `${RULES_URL}/${Number(editingRule.record_id)}` : RULES_URL;
+        setRuleBusy(button, true, 'Saving...');
+        try {
+            const { ok, data } = await postRule(url, payload);
+            if (!ok) {
+                document.getElementById('ruleError').innerHTML = errorAlert(data);
+                return;
+            }
+            bootstrap.Modal.getOrCreateInstance(document.getElementById('ruleModal')).hide();
+            showRulesNotice(data.message);
+            await loadSpecialRules();
+        } catch (error) {
+            document.getElementById('ruleError').innerHTML = errorAlert({ error: `Save failed: ${error.message}` });
+        } finally {
+            setRuleBusy(button, false);
+        }
+    }
+
+    function requestRuleDelete(recordId) {
+        deletingRule = findRule(recordId);
+        if (!deletingRule) return;
+        document.getElementById('ruleDeleteLabel').textContent =
+            `initiative ${deletingRule.initiative_id} (${deletingRule.year}-${deletingRule.rule_code})`;
+        document.getElementById('ruleDeleteError').innerHTML = '';
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('ruleDeleteModal')).show();
+    }
+
+    async function confirmRuleDelete() {
+        if (!deletingRule) return;
+        const button = document.getElementById('ruleDeleteButton');
+        setRuleBusy(button, true, 'Deleting...');
+        try {
+            const { ok, data } = await postRule(`${RULES_URL}/${Number(deletingRule.record_id)}/delete`);
+            if (!ok) {
+                document.getElementById('ruleDeleteError').innerHTML = errorAlert(data);
+                return;
+            }
+            bootstrap.Modal.getOrCreateInstance(document.getElementById('ruleDeleteModal')).hide();
+            showRulesNotice(data.message);
+            await loadSpecialRules();
+        } catch (error) {
+            document.getElementById('ruleDeleteError').innerHTML = errorAlert({ error: `Delete failed: ${error.message}` });
+        } finally {
+            setRuleBusy(button, false);
+        }
+    }
+
     document.addEventListener('DOMContentLoaded', function () {
         document.getElementById('waveFile').addEventListener('change', function () {
             document.getElementById('uploadResult').innerHTML = '';
             setBusy(false);
         });
         loadWaveStatus();
+        loadSpecialRules();
+
+        // A comment popover closes on a click anywhere outside it, on scrolling the table, or on Escape.
+        document.addEventListener('click', function (event) {
+            if (event.target.closest('.popover')) return;
+            hideCommentPopovers(event.target.closest('.rule-comment-button'));
+        });
+        document.getElementById('rulesBody').closest('.table-scroll').addEventListener('scroll', () => hideCommentPopovers());
+        document.addEventListener('keydown', function (event) {
+            if (event.key === 'Escape') hideCommentPopovers();
+        });
     });
 </script>
 {% endblock %}

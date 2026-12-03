@@ -16,16 +16,18 @@ import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 
 import openpyxl
 import pyodbc
 import pytest
 
 from app import create_app, db
+from app.api import special_rules as rules_api
 from app.api import wave_refresh as wave_api
 from app.config import DEFAULT_SERVER, DevelopmentConfig, ProductionConfig, TestingConfig
 from app.models import WAVE_REFRESH, ETLHealth, User, UserActivityLog, UserRole
-from app.utils import activity, etl_health
+from app.utils import activity, etl_health, special_rules
 from app.utils.log_file import AppendFileHandler
 from app.utils.timezone import now_eastern
 from app.utils.wave_refresh import (
@@ -55,8 +57,8 @@ def windows_user(name):
     return {'REMOTE_USER': f'DM_MONTYNT\\{name}'}
 
 
-def export_bytes():
-    """A minimal valid Wave export with two L5 initiatives."""
+def export_bytes(sl5_dates=None):
+    """A minimal valid Wave export with two L5 initiatives, 101 and 102, and the SL5 Dates given by ID."""
     workbook = openpyxl.Workbook()
     sheet = workbook.active
     sheet.title = 'initiative'
@@ -70,6 +72,7 @@ def export_bytes():
             'Name': f'Initiative {number}',
             'Weekly status': 'Active',
             'Stage': 'L5',
+            'Sub. for L5 approv. date': (sl5_dates or {}).get(number),
             'Net recurring benefits (latest estimate, annualized)': 1.5,
         })
         sheet.append([row[column] for column in columns])
@@ -162,6 +165,7 @@ def pbi(monkeypatch):
     monkeypatch.setattr(wave_api, 'compare_with_database', record('compare', {'previous_staging_rows': 9}))
     monkeypatch.setattr(wave_api, 'archive_export', record('archive', 'archive/copy.xlsx'))
     monkeypatch.setattr(wave_api, 'apply_refresh', record('refresh', {'savings': []}))
+    monkeypatch.setattr(wave_api, 'loaded_initiatives', record('loaded', {101}))
     return calls
 
 
@@ -872,14 +876,480 @@ def server_schedule():
     return PowerBiSchedule.from_config({name: getattr(ProductionConfig, name) for name in names})
 
 
+# Refreshes run at 9, 11, 1, 3 and 5. A load must finish 5 minutes before one and shows 15 minutes after it.
 @pytest.mark.parametrize('finished, shows', [
-    ('2026-11-13 10:50:13', '2026-11-13 11:15'),  # The load that showed 12:15 by mistake.
-    ('2026-11-13 10:54:59', '2026-11-13 11:15'),
-    ('2026-11-13 10:55:01', '2026-11-13 12:15'),
-    ('2026-11-13 10:00:00', '2026-11-13 11:15'),  # From the user's first request for this estimate.
-    ('2026-11-13 09:55:20', '2026-11-13 11:15'),  # Same request: 9:55 misses the 10:00 refresh.
+    ('2026-11-13 08:54:00', '2026-11-13 09:15'),  # In time for the first refresh.
+    ('2026-11-13 09:00:00', '2026-11-13 11:15'),  # Too late for 9:00.
+    ('2026-11-13 10:50:13', '2026-11-13 11:15'),
+    ('2026-11-13 10:54:59', '2026-11-13 11:15'),  # The last moment for 11:00.
+    ('2026-11-13 10:55:01', '2026-11-13 13:15'),  # Misses 11:00; there is no noon refresh.
+    ('2026-11-13 12:00:00', '2026-11-13 13:15'),
+    ('2026-11-13 16:54:59', '2026-11-13 17:15'),  # The last refresh of the day.
+    ('2026-11-13 16:55:01', '2026-11-14 09:15'),  # Misses 5:00, so the next morning.
     ('2026-11-12 17:30:00', '2026-11-13 09:15'),  # After the last refresh, the next morning.
 ])
-def test_power_bi_estimate_matches_the_users_examples(finished, shows):
+def test_power_bi_estimate_follows_the_two_hour_schedule(finished, shows):
     estimate = server_schedule().estimate(datetime.strptime(finished, '%Y-%m-%d %H:%M:%S'))
     assert datetime.fromisoformat(estimate['visible_at']).strftime('%Y-%m-%d %H:%M') == shows
+
+
+def test_power_bi_schedule_text_says_every_two_hours():
+    assert 'every 2 hours from 9:00 AM to 5:00 PM ET' in server_schedule().describe()
+
+
+# ---------------------------------------------------------------------------
+# Special rules (SCSSaving.SpecialRules)
+# ---------------------------------------------------------------------------
+
+RULES = '/api/wave-refresh/special-rules'
+FORM_RULE = {'initiative_id': '13734', 'year': '2026', 'rule_code': '6',
+             'value_estimated': '3740325.07', 'comment': '  Per contract  '}
+CLEAN_RULE = {'initiative_id': 13734, 'year': '2026', 'rule_code': '06',
+              'value_estimated': Decimal('3740325.0700'), 'comment': 'Per contract'}
+STORED_RULE = {**CLEAN_RULE, 'comment': None}
+
+
+@pytest.fixture
+def rules_db(app, monkeypatch):
+    """Replace the PBI calls behind the special rules API, recording what ran. 'boss' is an editor."""
+    app.config['SPECIAL_RULES_EDITORS'] = ' Boss , outsider'
+    calls = []
+
+    def fake(name, result):
+        def call(*args):
+            calls.append((name, *args[1:]))  # Drop the config.
+            return result
+        return call
+
+    listed = [{'record_id': 1005, **STORED_RULE, 'value_estimated': '3740325.0700', 'initiative_name': 'Spend Reduction'}]
+    monkeypatch.setattr(rules_api, 'list_rules', fake('list', listed))
+    monkeypatch.setattr(rules_api, 'add_rule', fake('add', 1006))
+    monkeypatch.setattr(rules_api, 'update_rule', fake('update', dict(STORED_RULE)))
+    monkeypatch.setattr(rules_api, 'delete_rule', fake('delete', dict(STORED_RULE)))
+    return calls
+
+
+def post_rule(client, path, token, payload=None, username='boss'):
+    return client.post(path, json=payload, headers={'X-CSRF-Token': token}, environ_overrides=windows_user(username))
+
+
+def test_clean_rule_normalizes_what_the_form_sends():
+    assert special_rules.clean_rule(FORM_RULE) == CLEAN_RULE
+    rule = special_rules.clean_rule({**FORM_RULE, 'rule_code': 'FULL', 'value_estimated': '$1,234.5', 'comment': ' '})
+    assert (rule['rule_code'], rule['value_estimated'], rule['comment']) == ('Full', Decimal('1234.5000'), None)
+    assert special_rules.clean_rule({**FORM_RULE, 'year': 2027, 'initiative_id': 12012})['year'] == '2027'
+
+
+def test_clean_rule_lists_every_problem_at_once():
+    with pytest.raises(special_rules.SpecialRuleError) as error:
+        special_rules.clean_rule({'initiative_id': 'abc', 'year': '26', 'rule_code': 'Q1',
+                                  'value_estimated': '', 'comment': 'x' * 501})
+    assert [detail.split(':')[0] for detail in error.value.details] == [
+        'Initiative ID', 'Year', 'Rule Code', 'Value Estimated', 'Comment']
+    assert error.value.status_code == 400
+
+
+@pytest.mark.parametrize('field, value', [
+    ('rule_code', '13'), ('rule_code', '0'), ('rule_code', ''), ('year', '1999'), ('year', '20266'),
+    ('initiative_id', '0'), ('initiative_id', '2147483648'), ('initiative_id', '1.5'),
+    ('value_estimated', 'NaN'), ('value_estimated', '1e20'), ('value_estimated', 'ten'),
+])
+def test_clean_rule_refuses_values_the_table_or_views_cannot_use(field, value):
+    with pytest.raises(special_rules.SpecialRuleError):
+        special_rules.clean_rule({**FORM_RULE, field: value})
+
+
+def test_rule_codes_are_what_the_views_read():
+    # The views use [Year]-[Rule Code]: the last two characters as a month, or FULL.
+    assert list(special_rules.RULE_CODES) == ['Full'] + [f'{month:02d}' for month in range(1, 13)]
+
+
+def test_change_descriptions_name_only_what_changed():
+    after = {**STORED_RULE, 'rule_code': '07', 'comment': 'Per contract'}
+    assert special_rules.changes(STORED_RULE, after) == "Rule Code 06 -> 07; Comment none -> 'Per contract'"
+    assert special_rules.changes(STORED_RULE, dict(STORED_RULE)) == 'nothing changed'
+    assert special_rules.describe(STORED_RULE) == 'initiative 13734, 2026-06, value $3,740,325.07, comment none'
+
+
+def test_default_editor_is_dli2():
+    result = run_python("from app.config import config; print(config['production'].SPECIAL_RULES_EDITORS)")
+    assert result.stdout.split() == ['dli2'], result.stderr
+
+
+def test_editing_needs_both_the_list_and_wave_access(app, rules_db):
+    users = {user.username: user for user in User.query.all()}
+    can_edit = {name: special_rules.can_edit_rules(user, app.config) for name, user in users.items()}
+    # outsider is listed but has no Wave role.
+    assert can_edit == {'uploader': False, 'boss': True, 'outsider': False, 'gone': False}
+
+
+@pytest.mark.parametrize('username, can_edit', [('uploader', False), ('boss', True)])
+def test_everyone_with_wave_access_reads_the_rules(client, rules_db, username, can_edit):
+    response = client.get(RULES, environ_overrides=windows_user(username))
+    assert response.status_code == 200
+    assert response.json['can_edit'] is can_edit
+    assert response.json['rules'][0]['record_id'] == 1005
+
+
+def test_rules_are_hidden_from_people_without_wave_access(client, rules_db):
+    assert client.get(RULES, environ_overrides=windows_user('outsider')).status_code == 403
+    assert rules_db == []
+
+
+def test_page_offers_editing_only_to_editors(client, rules_db):
+    editor = client.get(PAGE, environ_overrides=windows_user('boss')).get_data(as_text=True)
+    viewer = client.get(PAGE, environ_overrides=windows_user('uploader')).get_data(as_text=True)
+    assert 'Add Rule' in editor and 'id="ruleModal"' in editor and 'RULES_CAN_EDIT = true' in editor
+    assert 'Add Rule' not in viewer and 'id="ruleModal"' not in viewer and 'RULES_CAN_EDIT = false' in viewer
+    assert 'Read-only for your account' in viewer
+
+
+def test_page_shows_comments_behind_an_icon_and_locks_the_initiative_when_editing(client, rules_db):
+    html = client.get(PAGE, environ_overrides=windows_user('boss')).get_data(as_text=True)
+    assert 'rule-comment-button' in html and 'new bootstrap.Popover(button' in html
+    assert 'content: rule.comment,' in html and 'html: true' not in html  # Comments go in as text.
+    assert 'initiative.disabled = Boolean(editingRule);' in html
+    assert 'initiative_id: editingRule ? editingRule.initiative_id' in html
+
+
+def test_page_caps_both_tables_at_400px(client, rules_db):
+    html = client.get(PAGE, environ_overrides=windows_user('uploader')).get_data(as_text=True)
+    assert '.table-scroll { max-height: 400px; overflow-y: auto; }' in html
+    markup = html.split('const WAVE_STATUS_URL')[0]  # The year-end table, built by the script, also scrolls.
+    assert markup.count('table-responsive table-scroll') == 2
+
+
+def test_non_editor_cannot_change_a_rule_and_is_logged(client, rules_db):
+    token = csrf_token(client, 'uploader')
+    assert post_rule(client, RULES, token, FORM_RULE, username='uploader').status_code == 403
+    assert post_rule(client, f'{RULES}/1005', token, FORM_RULE, username='uploader').status_code == 403
+    assert post_rule(client, f'{RULES}/1005/delete', token, username='uploader').status_code == 403
+    assert rules_db == []
+    denied = log_rows(wave_api.ACCESS_DENIED)
+    assert len(denied) == 3 and all('special rules edit permission' in row.message for row in denied)
+
+
+def test_rule_change_needs_the_page_token(client, rules_db):
+    csrf_token(client, 'boss')
+    assert post_rule(client, RULES, 'wrong', FORM_RULE).status_code == 400
+    assert rules_db == []
+    assert 'session token' in log_rows(wave_api.ACCESS_DENIED)[0].message
+
+
+def test_editor_adds_a_rule_and_it_is_logged(client, rules_db):
+    response = post_rule(client, RULES, csrf_token(client, 'boss'), FORM_RULE)
+    assert response.status_code == 200
+    assert response.json['message'] == (
+        "Added special rule 1006: initiative 13734, 2026-06, value $3,740,325.07, comment 'Per contract'.")
+    assert rules_db == [('add', CLEAN_RULE)]
+    row = log_rows('SPECIAL_RULE_ADD')[0]
+    assert (row.status, row.username, row.message) == ('success', 'boss', response.json['message'])
+    assert row.target_database == 'PBI on test-server'
+
+
+def test_editor_changes_a_rule_and_the_log_names_what_changed(client, rules_db):
+    response = post_rule(client, f'{RULES}/1005', csrf_token(client, 'boss'), {**FORM_RULE, 'rule_code': '07'})
+    assert response.status_code == 200
+    assert rules_db == [('update', 1005, {**CLEAN_RULE, 'rule_code': '07'})]
+    assert log_rows('SPECIAL_RULE_UPDATE')[0].message == (
+        "Changed special rule 1005 (initiative 13734): Rule Code 06 -> 07; Comment none -> 'Per contract'.")
+
+
+def test_editor_deletes_a_rule_and_it_is_logged(client, rules_db):
+    response = post_rule(client, f'{RULES}/1005/delete', csrf_token(client, 'boss'))
+    assert response.status_code == 200
+    assert rules_db == [('delete', 1005)]
+    row = log_rows('SPECIAL_RULE_DELETE')[0]
+    assert row.status == 'success'
+    assert row.message == 'Deleted special rule 1005: initiative 13734, 2026-06, value $3,740,325.07, comment none.'
+
+
+def test_invalid_rule_is_refused_with_every_problem_and_logged(client, rules_db):
+    response = post_rule(client, RULES, csrf_token(client, 'boss'), {**FORM_RULE, 'rule_code': 'Q1', 'year': ''})
+    assert response.status_code == 400
+    assert len(response.json['details']) == 2
+    assert rules_db == []
+    row = log_rows('SPECIAL_RULE_ADD')[0]
+    assert row.status == 'failed' and 'Rule Code' in row.message
+
+
+def test_rule_without_json_is_refused(client, rules_db):
+    response = post_rule(client, RULES, csrf_token(client, 'boss'))
+    assert response.status_code == 400
+    assert 'JSON' in response.json['error']
+
+
+def test_rule_error_keeps_its_status_code(client, rules_db, monkeypatch):
+    def gone(*args):
+        raise special_rules.SpecialRuleError('That rule is no longer in the table.', status_code=404)
+    monkeypatch.setattr(rules_api, 'delete_rule', gone)
+    assert post_rule(client, f'{RULES}/9/delete', csrf_token(client, 'boss')).status_code == 404
+    assert log_rows('SPECIAL_RULE_DELETE')[0].status == 'failed'
+
+
+def test_database_refusal_is_reported_and_logged(client, rules_db, monkeypatch):
+    def refused(*args):
+        raise pyodbc.Error('42000', '[42000] [SQL Server]Permission denied (SQLExecDirectW)')
+    monkeypatch.setattr(rules_api, 'add_rule', refused)
+    response = post_rule(client, RULES, csrf_token(client, 'boss'), FORM_RULE)
+    assert response.status_code == 502
+    assert response.json['details'] == ['Permission denied']
+    assert 'Permission denied' in log_rows('SPECIAL_RULE_ADD')[0].message
+
+
+def test_unreadable_rules_table_is_reported(client, rules_db, monkeypatch):
+    def unreadable(*args):
+        raise pyodbc.Error('42S22', "[42S22] [SQL Server]Invalid column name 'Comment'. (SQLExecDirectW)")
+    monkeypatch.setattr(rules_api, 'list_rules', unreadable)
+    response = client.get(RULES, environ_overrides=windows_user('uploader'))
+    assert response.status_code == 502
+    assert "Invalid column name 'Comment'" in response.json['error']
+
+
+class FakePbi:
+    """Stands in for a pyodbc connection, answering each query by a fragment of its SQL."""
+
+    def __init__(self, **answers):
+        self.answers = {
+            'SELECT 1 FROM [SCSSaving].[Initiatives]': answers.get('initiative', [(1,)]),
+            'SELECT [Record ID], [Year], [Rule Code]': answers.get('existing', []),
+            'WITH (UPDLOCK)': answers.get('locked', []),
+            'OUTPUT INSERTED': answers.get('inserted', [(1006,)]),
+        }
+        self.executed = []
+        self.autocommit = True
+        self.committed = self.rolled_back = self.closed = False
+
+    def cursor(self):
+        return self
+
+    def execute(self, sql, *params):
+        self.executed.append((sql.split()[0], params))
+        self.rows = next((rows for fragment, rows in self.answers.items() if fragment in sql), [])
+        return self
+
+    def fetchall(self):
+        return list(self.rows)
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchval(self):
+        return self.rows[0][0] if self.rows else None
+
+    def commit(self):
+        self.committed = True
+
+    def rollback(self):
+        self.rolled_back = True
+
+    def close(self):
+        self.closed = True
+
+
+def stored_row(rule=STORED_RULE):
+    return tuple(rule[name] for name, _ in special_rules.FIELDS)
+
+
+@pytest.fixture
+def fake_pbi(monkeypatch):
+    holder = {}
+
+    def use(**answers):
+        holder['connection'] = FakePbi(**answers)
+        monkeypatch.setattr(special_rules, 'connect', lambda config: holder['connection'])
+        return holder['connection']
+    return use
+
+
+def test_add_checks_the_initiative_then_inserts_in_one_transaction(fake_pbi):
+    pbi = fake_pbi()
+    assert special_rules.add_rule({}, CLEAN_RULE) == 1006
+    assert [verb for verb, _ in pbi.executed] == ['SELECT', 'SELECT', 'INSERT']
+    assert pbi.executed[-1][1] == (13734, '2026', '06', Decimal('3740325.0700'), 'Per contract')
+    assert (pbi.autocommit, pbi.committed, pbi.rolled_back, pbi.closed) == (False, True, False, True)
+
+
+def test_rule_for_an_initiative_not_loaded_is_refused(fake_pbi):
+    pbi = fake_pbi(initiative=[])
+    with pytest.raises(special_rules.SpecialRuleError, match='not in SCSSaving.Initiatives'):
+        special_rules.add_rule({}, CLEAN_RULE)
+    assert 'INSERT' not in [verb for verb, _ in pbi.executed]
+    assert pbi.rolled_back and not pbi.committed
+
+
+def test_second_rule_for_an_initiative_is_refused(fake_pbi):
+    fake_pbi(existing=[(1005, '2026', '06')])
+    with pytest.raises(special_rules.SpecialRuleError, match=r'already has a rule \(2026-06\)') as error:
+        special_rules.add_rule({}, CLEAN_RULE)
+    assert error.value.status_code == 409
+
+
+def test_primary_key_refusal_becomes_a_readable_conflict(fake_pbi):
+    pbi = fake_pbi()
+
+    def violate(sql, *params):
+        if sql.lstrip().startswith('INSERT'):
+            raise pyodbc.IntegrityError('23000', 'Violation of PRIMARY KEY constraint')
+        return FakePbi.execute(pbi, sql, *params)
+    pbi.execute = violate
+    with pytest.raises(special_rules.SpecialRuleError) as error:
+        special_rules.add_rule({}, CLEAN_RULE)
+    assert error.value.status_code == 409
+    assert pbi.rolled_back
+
+
+def test_update_changes_everything_but_the_initiative(fake_pbi):
+    pbi = fake_pbi(locked=[stored_row()], initiative=[])  # Its initiative has left the table: still editable.
+    before = special_rules.update_rule({}, 1005, {**CLEAN_RULE, 'rule_code': '07'})
+    assert before == STORED_RULE
+    assert [verb for verb, _ in pbi.executed] == ['SELECT', 'UPDATE']
+    assert pbi.executed[-1][1] == ('2026', '07', Decimal('3740325.0700'), 'Per contract', 1005)
+    assert '[Initiative ID] = ?' not in special_rules._UPDATE_SQL.split('WHERE')[0]
+    assert pbi.committed
+
+
+def test_update_refuses_to_move_a_rule_to_another_initiative(fake_pbi):
+    pbi = fake_pbi(locked=[stored_row()])
+    with pytest.raises(special_rules.SpecialRuleError, match="Initiative ID can't be changed") as error:
+        special_rules.update_rule({}, 1005, {**CLEAN_RULE, 'initiative_id': 12012})
+    assert error.value.status_code == 400
+    assert 'UPDATE' not in [verb for verb, _ in pbi.executed]
+    assert pbi.rolled_back and not pbi.committed
+
+
+@pytest.mark.parametrize('locked, status_code', [([], 404), ([stored_row(), stored_row()], 409)])
+def test_delete_touches_exactly_one_row_or_nothing(fake_pbi, locked, status_code):
+    pbi = fake_pbi(locked=locked)
+    with pytest.raises(special_rules.SpecialRuleError) as error:
+        special_rules.delete_rule({}, 1005)
+    assert error.value.status_code == status_code
+    assert 'DELETE' not in [verb for verb, _ in pbi.executed]
+    assert pbi.rolled_back
+
+
+def test_delete_returns_what_the_rule_held(fake_pbi):
+    pbi = fake_pbi(locked=[stored_row()])
+    assert special_rules.delete_rule({}, 1005) == STORED_RULE
+    assert pbi.executed[-1] == ('DELETE', (1005,))
+    assert pbi.committed
+
+
+def test_migration_adds_the_comment_column_the_app_reads():
+    script = open(os.path.join(ROOT, 'migration', 'add_special_rules_comment.sql'), encoding='utf-8').read()
+    assert 'ADD [Comment] NVARCHAR(500) NULL' in script
+    assert special_rules.COMMENT_LIMIT == 500
+
+
+# --- Year-end rule ------------------------------------------------------------
+
+def staging_row(initiative_id, sl5_date, nbr=Decimal('1500000.0000')):
+    """One export row in staging column order, as parse_export returns it (no loaded stamp)."""
+    values = {column: None for column in special_rules.STAGING_COLUMNS[:-1]}
+    values.update({
+        'Initiative ID': initiative_id, 'Initiative Name': f'Initiative {initiative_id}', 'Stage': 'SL5',
+        'SL5 Date': sl5_date, 'Net Recurring Benefits Annualized': nbr,
+    })
+    return tuple(values.values())
+
+
+def test_year_end_rule_is_december_2026_to_rule_2026_11():
+    assert special_rules.YEAR_END_WINDOW == (date(2026, 12, 1), date(2026, 12, 31))
+    assert special_rules.YEAR_END_RULE == ('2026', '11')
+    assert special_rules.clean_rule({**FORM_RULE, 'year': '2026', 'rule_code': '11'})['rule_code'] == '11'
+    assert special_rules.year_end_settings() == {
+        'start': '2026-12-01', 'end': '2026-12-31', 'label': '12/01/2026 to 12/31/2026',
+        'year': '2026', 'rule_code': '11', 'rule_label': '11 - November'}
+
+
+def test_year_end_check_takes_both_ends_of_december_in_date_order():
+    rows = [
+        staging_row(5, date(2026, 12, 31)), staging_row(1, date(2026, 11, 30)), staging_row(2, date(2026, 12, 1)),
+        staging_row(3, None), staging_row(4, date(2027, 1, 1)), staging_row(7, date(2026, 12, 15)),
+        staging_row(6, date(2026, 12, 15), nbr=Decimal('0.0000')),
+    ]
+    found = special_rules.year_end_initiatives(rows)
+    assert [(item['initiative_id'], item['sl5_date']) for item in found] == [
+        (2, '2026-12-01'), (6, '2026-12-15'), (7, '2026-12-15'), (5, '2026-12-31')]
+    assert found[0] == {'initiative_id': 2, 'initiative_name': 'Initiative 2', 'stage': 'SL5',
+                        'sl5_date': '2026-12-01', 'nbr': '1500000.0000'}
+
+
+def test_loaded_initiatives_asks_in_batches(monkeypatch):
+    executed = []
+
+    class Connection:
+        def cursor(self):
+            return self
+
+        def execute(self, sql, *params):
+            executed.append((sql.count('?'), params))
+            self.rows = [(value,) for value in params if value in (1, 4)]
+            return self
+
+        def fetchall(self):
+            return self.rows
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(special_rules, 'connect', lambda config: Connection())
+    monkeypatch.setattr(special_rules, 'SQL_PARAMETER_BATCH', 2)
+    assert special_rules.loaded_initiatives({}, [5, 3, 1, 3, 4]) == {1, 4}
+    assert executed == [(2, (1, 3)), (2, (4, 5))]
+    monkeypatch.setattr(special_rules, 'connect', lambda config: pytest.fail('no IDs, no query'))
+    assert special_rules.loaded_initiatives({}, []) == set()
+
+
+@pytest.mark.parametrize('mode, calls', [('validate', ['compare', 'loaded']), ('refresh', ['archive', 'refresh', 'loaded'])])
+def test_upload_lists_year_end_initiatives_and_whether_each_is_loaded(client, pbi, mode, calls):
+    content = export_bytes({101: datetime(2026, 12, 31), 102: datetime(2026, 12, 1)})
+    response = post_upload(client, mode, csrf_token(client), content=content)
+    assert response.status_code == 200
+    assert pbi == calls
+    assert response.json['year_end_initiatives'] == [
+        {'initiative_id': 102, 'initiative_name': 'Initiative 102', 'stage': 'L5',
+         'sl5_date': '2026-12-01', 'nbr': '1500000.0000', 'loaded': False},
+        {'initiative_id': 101, 'initiative_name': 'Initiative 101', 'stage': 'L5',
+         'sl5_date': '2026-12-31', 'nbr': '1500000.0000', 'loaded': True},
+    ]
+
+
+def test_upload_without_year_end_initiatives_says_so_without_asking_pbi(client, pbi):
+    content = export_bytes({101: datetime(2026, 11, 30), 102: datetime(2027, 1, 1)})
+    response = post_upload(client, 'validate', csrf_token(client), content=content)
+    assert response.json['year_end_initiatives'] == []
+    assert 'loaded' not in pbi
+
+
+def test_year_end_lookup_failure_only_warns(client, pbi, monkeypatch):
+    def unreachable(*args):
+        raise pyodbc.Error('08001', '[08001] [SQL Server]Login timeout expired (SQLDriverConnect)')
+    monkeypatch.setattr(wave_api, 'loaded_initiatives', unreachable)
+    response = post_upload(client, 'refresh', csrf_token(client), content=export_bytes({101: datetime(2026, 12, 2)}))
+    assert response.status_code == 200 and response.json['status'] == 'refreshed'
+    assert response.json['year_end_initiatives'][0]['loaded'] is None
+    assert any('year-end initiatives are loaded' in warning for warning in response.json['warnings'])
+    assert log_rows('FILE_REFRESH')[0].status == 'success'
+
+
+def test_broken_year_end_check_never_changes_a_finished_load(client, pbi, monkeypatch):
+    monkeypatch.setattr(wave_api, 'year_end_initiatives', lambda rows: 1 / 0)
+    response = post_upload(client, 'refresh', csrf_token(client))
+    assert response.status_code == 200 and response.json['status'] == 'refreshed'
+    assert 'year_end_initiatives' not in response.json
+    assert any('year-end SL5 Date' in warning for warning in response.json['warnings'])
+
+
+def test_refused_file_gets_no_year_end_check(client, pbi):
+    response = post_upload(client, 'validate', csrf_token(client), content=b'not a workbook')
+    assert response.status_code == 400
+    assert 'year_end_initiatives' not in response.json
+
+
+def test_page_notes_the_year_end_rule_and_offers_quick_add(client, rules_db):
+    html = client.get(PAGE, environ_overrides=windows_user('boss')).get_data(as_text=True)
+    note = html.split('id="yearEndNote"')[1].split('</div>')[0]
+    assert 'SL5 Date from 12/01/2026 to 12/31/2026' in note
+    assert 'Year <strong>2026</strong>, Rule <strong>11 - November</strong>' in note
+    assert '"rule_code": "11"' in html and 'quickAddYearEndRule' in html

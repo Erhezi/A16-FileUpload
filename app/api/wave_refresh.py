@@ -20,6 +20,7 @@ from app.models import WAVE_REFRESH, UserActivityLog
 from app.utils.activity import ACCESS_DENIED, FILE_REFRESH, FILE_VALIDATE, log_activity
 from app.utils.decorators import login_required
 from app.utils.etl_health import log_wave_refresh
+from app.utils.special_rules import loaded_initiatives, year_end_initiatives
 from app.utils.timezone import now_eastern
 from app.utils.wave_refresh import (
     DEFAULT_MAX_EXPORT_AGE_DAYS,
@@ -42,9 +43,11 @@ def _forbidden():
     return jsonify({'error': 'You do not have access to the Wave File refresh.'}), 403
 
 
-def _csrf_valid():
+def _csrf_valid(supplied=None):
+    """Check the page's token: the upload form's field by default, or a value the caller read."""
     token = session.get(CSRF_SESSION_KEY)
-    supplied = request.form.get('csrf_token', '')
+    if supplied is None:
+        supplied = request.form.get('csrf_token', '')
     return bool(token) and secrets.compare_digest(token.encode(), supplied.encode())
 
 
@@ -95,6 +98,29 @@ def _last_refresh(schedule):
     if not latest or not latest.ended_at:
         return None
     return {**schedule.estimate(latest.ended_at), 'started_by': latest.full_name or latest.username}
+
+
+def _year_end_check(config, export, receipt):
+    """
+    List the file's initiatives with an SL5 Date in the year-end window, and whether each is
+    loaded (a rule can only be added for a loaded one). Runs after the upload is logged and
+    never changes its result: a failure here only adds a warning.
+    """
+    try:
+        found = year_end_initiatives(export.rows)
+        if found:
+            try:
+                loaded = loaded_initiatives(config, [item['initiative_id'] for item in found])
+            except pyodbc.Error as exc:
+                loaded = None
+                receipt['warnings'].append(
+                    f'Could not check which year-end initiatives are loaded: {_database_message(exc)}')
+            for item in found:
+                item['loaded'] = None if loaded is None else item['initiative_id'] in loaded
+        receipt['year_end_initiatives'] = found
+    except Exception:
+        current_app.logger.exception('Year-end SL5 check failed')
+        receipt['warnings'].append('Could not check the file for initiatives with a year-end SL5 Date.')
 
 
 @wave_refresh_bp.route('/status', methods=['GET'])
@@ -219,4 +245,6 @@ def upload_export():
     )
     if mode == 'refresh':
         log_wave_refresh(receipt, started_at)
+    if receipt['status'] in ('validated', 'refreshed'):
+        _year_end_check(config, export, receipt)
     return jsonify(receipt), status_code

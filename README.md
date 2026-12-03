@@ -13,6 +13,7 @@ the data team. It was moved out of the Savings Tracker so it can run on its own.
 | Activity log | `SCSFileIngestor.InternalUpload.UserActivityLog` | This app's own data |
 | Run history | `SCSFileIngestor.InternalUpload.ETLHealth` | Same columns as `MedlineReport.ETLHealth` |
 | Wave load target | `PBI` (`SCSSaving` schema) | Production. There is no test copy |
+| Special rules | `PBI.SCSSaving.SpecialRules` | Edited on the Wave File page by `FILEUPLOAD_SPECIAL_RULES_EDITORS` (default `dli2`) |
 | Archived exports | `\\montefiore.org\centralfiles\data\Procurement PMO\dli2\FileUpload\WaveExport` | This app's own folder since 2026-11-11. Earlier copies are in `...\SavingsTrackerV2\Wave_Exports` |
 
 Only active people listed in `InternalUpload.Users` get in, and nobody is added
@@ -67,6 +68,36 @@ must stay in step with the WaveL5 `fileprocess.ipynb`, where `native_created_at`
 source of the date rule. The tracker carries an identical copy of this module. Keep the two
 identical until one of the apps is retired.
 
+## Special rules
+
+The Wave File page shows `PBI.SCSSaving.SpecialRules` beside the refresh history. A rule
+overrides one initiative's SL5 year-month in the `SCSSaving.vw_OperationalSavings` views,
+which use `[Year]-[Rule Code]` instead. So **Rule Code** is a two-digit month (`01`-`12`) or
+`Full` for the whole year; the page offers only those. `Initiative ID` is the table's primary
+key, so an initiative has at most one rule. It can't be changed once the rule exists: to move
+a rule to another initiative, delete it and add a new one.
+
+Everyone with Wave access sees the table. Only the Windows logins in
+`FILEUPLOAD_SPECIAL_RULES_EDITORS` (comma-separated, default `dli2`) can add, change or
+delete a rule. Changes apply to the views at once and reach Power BI at its next scheduled
+refresh. A rule must name an initiative that is in `SCSSaving.Initiatives`, since a rule for
+any other ID changes nothing. Every attempt is logged with what changed (see below).
+
+`Comment` (`NVARCHAR(500) NULL`) was added on 2026-12-02 by
+`migration/add_special_rules_comment.sql`, which is safe to re-run. The page cannot read
+the table on a database that does not have it. The table shows a comment icon instead of the
+text; clicking it opens the full comment.
+
+**Year-end rule.** Initiatives with an SL5 Date from 12/01/2026 to 12/31/2026 are given a
+rule of Year 2026, Rule Code 11 by hand, as a note at the bottom of the page says. Every file
+that passes its checks (Check File Only or Upload & Refresh) is searched for them, and the
+result lists each one: ID, description (name), SL5 Date and NBR (Net Recurring Benefits
+Annualized). For an editor, each loaded initiative without a rule has an **Add 2026-11 rule**
+button. It opens the rule editor already filled in, with Value Estimated set to the NBR. Nothing
+is saved until Save is pressed. An initiative that is in the file but not loaded yet can't take
+a rule until Upload & Refresh. The window and rule are `YEAR_END_WINDOW` and `YEAR_END_RULE`
+in `app/utils/special_rules.py`.
+
 ## Activity log
 
 Each row in `InternalUpload.UserActivityLog` is one user action:
@@ -77,6 +108,7 @@ Each row in `InternalUpload.UserActivityLog` is one user action:
 | `ACCESS_DENIED` | Someone without access reaches a page or API, or an upload fails the session token check |
 | `FILE_VALIDATE` | A file goes through Check File Only, whether it passes or not |
 | `FILE_REFRESH` | A load is attempted. `Status` is `success` only if PBI was updated |
+| `SPECIAL_RULE_ADD`, `SPECIAL_RULE_UPDATE`, `SPECIAL_RULE_DELETE` | An editor saves a special rule. `Message` holds the rule, or for a change only the fields that changed, before and after |
 
 For uploads, `DetailJson` holds only `mode`, `database_updated` and `realization_year`.
 `FileSizeKB` is rounded up to a whole KB, as Windows Explorer shows it. A failed log write never changes what
