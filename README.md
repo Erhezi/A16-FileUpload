@@ -108,16 +108,6 @@ any other ID changes nothing. Every attempt is logged with what changed (see bel
 the table on a database that does not have it. The table shows a comment icon instead of the
 text; clicking it opens the full comment.
 
-**Year-end rule.** Initiatives with an SL5 Date from 12/01/2026 to 12/31/2026 are given a
-rule of Year 2026, Rule Code 11 by hand, as a note at the bottom of the page says. Every file
-that passes its checks (Check File Only or Upload & Refresh) is searched for them, and the
-result lists each one: ID, description (name), SL5 Date and NBR (Net Recurring Benefits
-Annualized). For an editor, each loaded initiative without a rule has an **Add 2026-11 rule**
-button. It opens the rule editor already filled in, with Value Estimated set to the NBR. Nothing
-is saved until Save is pressed. An initiative that is in the file but not loaded yet can't take
-a rule until Upload & Refresh. The window and rule are `YEAR_END_WINDOW` and `YEAR_END_RULE`
-in `app/modules/wave/special_rules.py`.
-
 ## Activity log
 
 Each row in `InternalUpload.UserActivityLog` is one user action. `UploadType` is the
@@ -201,8 +191,8 @@ Wave does for special rules.
    them; then `load()` (the module's) writes the target, all or nothing. A failed archive copy
    stops the load.
 7. **Records.** The activity log and, for a load, ETL health. A failed write never changes the result.
-8. **`after_upload()`** (optional): follow-up checks, such as Wave's year-end list. A failure
-   here only adds a warning.
+8. **`after_upload()`** (optional): follow-up checks on the file, which can add to the result.
+   A failure here only adds a warning.
 
 ### Adding an upload module
 

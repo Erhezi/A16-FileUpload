@@ -57,8 +57,8 @@ STATUS = '/api/wave-refresh/status'
 UPLOAD = '/api/wave-refresh/upload'
 
 
-def export_bytes(sl5_dates=None):
-    """A minimal valid Wave export with two L5 initiatives, 101 and 102, and the SL5 Dates given by ID."""
+def export_bytes():
+    """A minimal valid Wave export with two L5 initiatives, 101 and 102."""
     workbook = openpyxl.Workbook()
     sheet = workbook.active
     sheet.title = 'initiative'
@@ -72,7 +72,6 @@ def export_bytes(sl5_dates=None):
             'Name': f'Initiative {number}',
             'Weekly status': 'Active',
             'Stage': 'L5',
-            'Sub. for L5 approv. date': (sl5_dates or {}).get(number),
             'Net recurring benefits (latest estimate, annualized)': 1.5,
         })
         sheet.append([row[column] for column in columns])
@@ -125,7 +124,6 @@ def pbi(monkeypatch):
     monkeypatch.setattr(wave, 'compare_with_database', record('compare', {'previous_staging_rows': 9}))
     monkeypatch.setattr(pipeline, 'save_copy', record('archive', 'archive/copy.xlsx'))
     monkeypatch.setattr(wave, 'apply_refresh', record('refresh', {'savings': []}))
-    monkeypatch.setattr(wave, 'loaded_initiatives', record('loaded', {101}))
     return calls
 
 
@@ -968,8 +966,7 @@ def test_page_caps_both_tables_at_400px(client, rules_db):
     html = client.get(PAGE, environ_overrides=windows_user('uploader')).get_data(as_text=True)
     css = open(os.path.join(ROOT, 'app', 'static', 'css', 'app.css'), encoding='utf-8').read()
     assert '.table-scroll { max-height: 400px; overflow-y: auto; }' in css
-    markup = html.split('const WAVE_STATUS_URL')[0]  # The year-end table, built by the script, also scrolls.
-    assert markup.count('table-responsive table-scroll') == 2
+    assert html.count('table-responsive table-scroll') == 2
 
 
 def test_non_editor_cannot_change_a_rule_and_is_logged(client, rules_db):
@@ -1192,117 +1189,3 @@ def test_migration_adds_the_comment_column_the_app_reads():
     script = open(os.path.join(ROOT, 'migration', 'add_special_rules_comment.sql'), encoding='utf-8').read()
     assert 'ADD [Comment] NVARCHAR(500) NULL' in script
     assert special_rules.COMMENT_LIMIT == 500
-
-
-# --- Year-end rule ------------------------------------------------------------
-
-def staging_row(initiative_id, sl5_date, nbr=Decimal('1500000.0000')):
-    """One export row in staging column order, as parse_export returns it (no loaded stamp)."""
-    values = {column: None for column in special_rules.STAGING_COLUMNS[:-1]}
-    values.update({
-        'Initiative ID': initiative_id, 'Initiative Name': f'Initiative {initiative_id}', 'Stage': 'SL5',
-        'SL5 Date': sl5_date, 'Net Recurring Benefits Annualized': nbr,
-    })
-    return tuple(values.values())
-
-
-def test_year_end_rule_is_december_2026_to_rule_2026_11():
-    assert special_rules.YEAR_END_WINDOW == (date(2026, 12, 1), date(2026, 12, 31))
-    assert special_rules.YEAR_END_RULE == ('2026', '11')
-    assert special_rules.clean_rule({**FORM_RULE, 'year': '2026', 'rule_code': '11'})['rule_code'] == '11'
-    assert special_rules.year_end_settings() == {
-        'start': '2026-12-01', 'end': '2026-12-31', 'label': '12/01/2026 to 12/31/2026',
-        'year': '2026', 'rule_code': '11', 'rule_label': '11 - November'}
-
-
-def test_year_end_check_takes_both_ends_of_december_in_date_order():
-    rows = [
-        staging_row(5, date(2026, 12, 31)), staging_row(1, date(2026, 11, 30)), staging_row(2, date(2026, 12, 1)),
-        staging_row(3, None), staging_row(4, date(2027, 1, 1)), staging_row(7, date(2026, 12, 15)),
-        staging_row(6, date(2026, 12, 15), nbr=Decimal('0.0000')),
-    ]
-    found = special_rules.year_end_initiatives(rows)
-    assert [(item['initiative_id'], item['sl5_date']) for item in found] == [
-        (2, '2026-12-01'), (6, '2026-12-15'), (7, '2026-12-15'), (5, '2026-12-31')]
-    assert found[0] == {'initiative_id': 2, 'initiative_name': 'Initiative 2', 'stage': 'SL5',
-                        'sl5_date': '2026-12-01', 'nbr': '1500000.0000'}
-
-
-def test_loaded_initiatives_asks_in_batches(monkeypatch):
-    executed = []
-
-    class Connection:
-        def cursor(self):
-            return self
-
-        def execute(self, sql, *params):
-            executed.append((sql.count('?'), params))
-            self.rows = [(value,) for value in params if value in (1, 4)]
-            return self
-
-        def fetchall(self):
-            return self.rows
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(special_rules, 'connect', lambda config: Connection())
-    monkeypatch.setattr(special_rules, 'SQL_PARAMETER_BATCH', 2)
-    assert special_rules.loaded_initiatives({}, [5, 3, 1, 3, 4]) == {1, 4}
-    assert executed == [(2, (1, 3)), (2, (4, 5))]
-    monkeypatch.setattr(special_rules, 'connect', lambda config: pytest.fail('no IDs, no query'))
-    assert special_rules.loaded_initiatives({}, []) == set()
-
-
-@pytest.mark.parametrize('mode, calls', [('validate', ['compare', 'loaded']), ('refresh', ['archive', 'refresh', 'loaded'])])
-def test_upload_lists_year_end_initiatives_and_whether_each_is_loaded(client, pbi, mode, calls):
-    content = export_bytes({101: datetime(2026, 12, 31), 102: datetime(2026, 12, 1)})
-    response = post_upload(client, mode, csrf_token(client), content=content)
-    assert response.status_code == 200
-    assert pbi == calls
-    assert response.json['year_end_initiatives'] == [
-        {'initiative_id': 102, 'initiative_name': 'Initiative 102', 'stage': 'L5',
-         'sl5_date': '2026-12-01', 'nbr': '1500000.0000', 'loaded': False},
-        {'initiative_id': 101, 'initiative_name': 'Initiative 101', 'stage': 'L5',
-         'sl5_date': '2026-12-31', 'nbr': '1500000.0000', 'loaded': True},
-    ]
-
-
-def test_upload_without_year_end_initiatives_says_so_without_asking_pbi(client, pbi):
-    content = export_bytes({101: datetime(2026, 11, 30), 102: datetime(2027, 1, 1)})
-    response = post_upload(client, 'validate', csrf_token(client), content=content)
-    assert response.json['year_end_initiatives'] == []
-    assert 'loaded' not in pbi
-
-
-def test_year_end_lookup_failure_only_warns(client, pbi, monkeypatch):
-    def unreachable(*args):
-        raise pyodbc.Error('08001', '[08001] [SQL Server]Login timeout expired (SQLDriverConnect)')
-    monkeypatch.setattr(wave, 'loaded_initiatives', unreachable)
-    response = post_upload(client, 'refresh', csrf_token(client), content=export_bytes({101: datetime(2026, 12, 2)}))
-    assert response.status_code == 200 and response.json['status'] == 'refreshed'
-    assert response.json['year_end_initiatives'][0]['loaded'] is None
-    assert any('year-end initiatives are loaded' in warning for warning in response.json['warnings'])
-    assert log_rows('FILE_REFRESH')[0].status == 'success'
-
-
-def test_broken_year_end_check_never_changes_a_finished_load(client, pbi, monkeypatch):
-    monkeypatch.setattr(wave, 'year_end_initiatives', lambda rows: 1 / 0)
-    response = post_upload(client, 'refresh', csrf_token(client))
-    assert response.status_code == 200 and response.json['status'] == 'refreshed'
-    assert 'year_end_initiatives' not in response.json
-    assert any('year-end SL5 Date' in warning for warning in response.json['warnings'])
-
-
-def test_refused_file_gets_no_year_end_check(client, pbi):
-    response = post_upload(client, 'validate', csrf_token(client), content=b'not a workbook')
-    assert response.status_code == 400
-    assert 'year_end_initiatives' not in response.json
-
-
-def test_page_notes_the_year_end_rule_and_offers_quick_add(client, rules_db):
-    html = client.get(PAGE, environ_overrides=windows_user('boss')).get_data(as_text=True)
-    note = html.split('id="yearEndNote"')[1].split('</div>')[0]
-    assert 'SL5 Date from 12/01/2026 to 12/31/2026' in note
-    assert 'Year <strong>2026</strong>, Rule <strong>11 - November</strong>' in note
-    assert '"rule_code": "11"' in html and 'quickAddYearEndRule' in html

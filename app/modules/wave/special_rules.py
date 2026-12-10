@@ -12,20 +12,14 @@ Anyone who can use the Wave File page sees the table. Only the logins listed in 
 special_rules_editors setting (modules.yaml) can change it. The Comment column was added by
 migration/add_special_rules_comment.sql. Unlike the load's tables, the names below are set in
 this file rather than in modules.yaml, since these queries depend on their columns.
-
-Year-end rule: an initiative whose SL5 Date falls in YEAR_END_WINDOW is given the rule
-YEAR_END_RULE by hand. Each upload lists the file's initiatives in that window so an
-editor can add it from the page.
 """
 import calendar
 from contextlib import closing, contextmanager
-from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 import pyodbc
 
 from app.core.target_db import connect
-from app.modules.wave.export import STAGING_COLUMNS
 
 TABLE = '[SCSSaving].[SpecialRules]'
 FULL_YEAR = 'Full'  # How the rows already in the table spell it. The views compare case-insensitively.
@@ -36,9 +30,6 @@ COMMENT_LIMIT = 500
 INT32_MAX = 2147483647
 MONEY_LIMIT = Decimal('922337203685477.5807')  # SQL Server money
 MONEY_SCALE = Decimal('0.0001')
-YEAR_END_WINDOW = (date(2026, 12, 1), date(2026, 12, 31))  # SL5 Dates the year-end rule covers, both ends included.
-YEAR_END_RULE = ('2026', '11')                              # (Year, Rule Code) those initiatives are given.
-SQL_PARAMETER_BATCH = 1000                                  # SQL Server allows 2100 parameters per query.
 
 # Python name -> column, in the order they are written and described.
 FIELDS = [
@@ -60,7 +51,6 @@ LEFT JOIN [SCSSaving].[Initiatives] i ON i.[Initiative ID] = sr.[Initiative ID]
 ORDER BY sr.[Year] DESC, sr.[Initiative ID]
 """
 _INITIATIVE_SQL = 'SELECT 1 FROM [SCSSaving].[Initiatives] WHERE [Initiative ID] = ?'
-_LOADED_SQL = 'SELECT [Initiative ID] FROM [SCSSaving].[Initiatives] WHERE [Initiative ID] IN ({})'
 _RULE_FOR_INITIATIVE_SQL = f'SELECT [Record ID], [Year], [Rule Code] FROM {TABLE} WHERE [Initiative ID] = ?'
 _LOCK_SQL = f'SELECT {_COLUMNS} FROM {TABLE} WITH (UPDLOCK) WHERE [Record ID] = ?'
 _INSERT_SQL = f'INSERT INTO {TABLE} ({_COLUMNS}) OUTPUT INSERTED.[Record ID] VALUES (?, ?, ?, ?, ?)'
@@ -302,57 +292,3 @@ def delete_rule(target, record_id):
         before = _locked_rule(cursor, record_id)
         cursor.execute(_DELETE_SQL, record_id)
     return before
-
-
-# ---------------------------------------------------------------------------
-# Year-end rule
-# ---------------------------------------------------------------------------
-
-def year_end_settings():
-    """The window and rule, as the page shows them."""
-    start, end = YEAR_END_WINDOW
-    year, rule_code = YEAR_END_RULE
-    return {
-        'start': start.isoformat(),
-        'end': end.isoformat(),
-        'label': f'{start:%m/%d/%Y} to {end:%m/%d/%Y}',
-        'year': year,
-        'rule_code': rule_code,
-        'rule_label': RULE_CODES[rule_code],
-    }
-
-
-def year_end_initiatives(rows):
-    """Export rows (STAGING_COLUMNS order) whose SL5 Date is in YEAR_END_WINDOW, by SL5 Date then ID."""
-    id_at, name_at, stage_at, sl5_at, nbr_at = (STAGING_COLUMNS.index(column) for column in (
-        'Initiative ID', 'Initiative Name', 'Stage', 'SL5 Date', 'Net Recurring Benefits Annualized'))
-    start, end = YEAR_END_WINDOW
-    found = sorted(
-        (row for row in rows if row[sl5_at] is not None and start <= row[sl5_at] <= end),
-        key=lambda row: (row[sl5_at], row[id_at]),
-    )
-    return [
-        {
-            'initiative_id': row[id_at],
-            'initiative_name': row[name_at],
-            'stage': row[stage_at],
-            'sl5_date': row[sl5_at].isoformat(),
-            'nbr': str(row[nbr_at]),
-        }
-        for row in found
-    ]
-
-
-def loaded_initiatives(target, initiative_ids):
-    """Which of these IDs are in SCSSaving.Initiatives, the only ones a rule can be added for."""
-    ids = sorted(set(initiative_ids))
-    found = set()
-    if not ids:
-        return found
-    with closing(connect(target)) as connection:
-        cursor = connection.cursor()
-        for start in range(0, len(ids), SQL_PARAMETER_BATCH):
-            batch = ids[start:start + SQL_PARAMETER_BATCH]
-            sql = _LOADED_SQL.format(', '.join('?' for _ in batch))
-            found.update(row[0] for row in cursor.execute(sql, *batch).fetchall())
-    return found

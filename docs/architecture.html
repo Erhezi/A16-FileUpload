@@ -48,8 +48,8 @@
 in <code>modules.yaml</code> and sharing one upload flow (see <a href="#modules">Upload modules</a>). The first module is
 the <strong>Wave File Refresh</strong>: users upload the weekly Wave export on the Wave File page. The app checks the
 file and saves an exact copy to the shared drive. It then loads the file into the <code>PBI</code> tables behind the SCS Savings
-Power BI dashboard and shows the savings totals before and after. The same page lists recent loads, the special rules in
-<code>PBI.SCSSaving.SpecialRules</code>, and any initiative in the file with a December 2026 SL5 Date.</p>
+Power BI dashboard and shows the savings totals before and after. The same page lists recent loads and the special rules in
+<code>PBI.SCSSaving.SpecialRules</code>.</p>
 <p>It is a small Flask app run by IIS. It has no background jobs and no scheduler of its own, and it holds no state
 outside SQL Server and the shared drive.</p>
 
@@ -176,7 +176,7 @@ outside SQL Server and the shared drive.</p>
   <tr><td><code>app/config.py</code></td><td>Every setting, each read from <code>FILEUPLOAD_&lt;name&gt;</code>, and the loader for <code>modules.yaml</code>. Separate classes for production, development and tests.</td></tr>
   <tr><td><code>app/views.py</code></td><td>The home page (<code>/</code>).</td></tr>
   <tr><td><code>app/core/</code></td><td>The upload framework: <code>UploadModule</code> (<code>module.py</code>), the shared flow (<code>pipeline.py</code>), the page, <code>/status</code> and <code>/upload</code> every module gets (<code>routes.py</code>), and helpers for target connections, the archive copy, the Power BI estimate and the session token.</td></tr>
-  <tr><td><code>app/modules/wave/</code></td><td>The Wave module: workbook checks (<code>export.py</code>), the PBI load and totals (<code>database.py</code>), special rules and the year-end rule (<code>special_rules.py</code>, <code>routes.py</code>).</td></tr>
+  <tr><td><code>app/modules/wave/</code></td><td>The Wave module: workbook checks (<code>export.py</code>), the PBI load and totals (<code>database.py</code>), special rules (<code>special_rules.py</code>, <code>routes.py</code>).</td></tr>
   <tr><td><code>app/utils/decorators.py</code></td><td>Sign-in and the per-module access check.</td></tr>
   <tr><td><code>app/utils/activity.py</code>, <code>etl_health.py</code></td><td>Write the activity log and the run history, for any module.</td></tr>
   <tr><td><code>app/utils/log_file.py</code></td><td>A log file several IIS processes can append to without losing lines.</td></tr>
@@ -184,7 +184,7 @@ outside SQL Server and the shared drive.</p>
   <tr><td><code>app/templates/</code>, <code>app/static/</code></td><td><code>wave_refresh.html</code> holds the Wave page and its JavaScript; <code>upload.html</code> is a page any module can use. Also <code>base.html</code>, <code>home.html</code>, <code>access_denied.html</code> and <code>app.css</code>.</td></tr>
   <tr><td><code>migration/</code></td><td>SQL that creates the InternalUpload tables and adds the SpecialRules <code>Comment</code> column.</td></tr>
   <tr><td><code>set_server_path.py</code></td><td>Writes the server's real folder into <code>web.config</code>'s <code>scriptProcessor</code>.</td></tr>
-  <tr><td><code>tests/</code></td><td>The pytest suite (183 tests): <code>test_app.py</code> for the app and Wave, <code>test_modules.py</code> for <code>modules.yaml</code> and a second module.</td></tr>
+  <tr><td><code>tests/</code></td><td>The pytest suite (173 tests): <code>test_app.py</code> for the app and Wave, <code>test_modules.py</code> for <code>modules.yaml</code> and a second module.</td></tr>
 </table>
 
 <h2>Endpoints</h2>
@@ -208,7 +208,6 @@ outside SQL Server and the shared drive.</p>
       <li>Read and check the workbook. This step doesn't touch any database.</li>
       <li>Read the date of the data already in PBI, without changing anything, and refuse an older file.</li>
       <li>Record <code>FILE_VALIDATE</code> in the activity log.</li>
-      <li>List initiatives with a December 2026 SL5 Date.</li>
     </ol>
   </div>
   <div>
@@ -218,7 +217,7 @@ outside SQL Server and the shared drive.</p>
       <li>Save the exact bytes to <code>WaveExport</code> and check the copy against the upload's SHA-256.</li>
       <li>In one PBI transaction: take the <code>WaveL5.refresh</code> lock, refuse an older file, read totals, replace <code>Initiatives_stg</code>, run <code>sp_MergeInitiativesFromStage</code>, read totals again, commit. Any failure rolls all of it back.</li>
       <li>Record <code>FILE_REFRESH</code> in the activity log and a row in <code>ETLHealth</code>.</li>
-      <li>Estimate when Power BI shows it, then list the December SL5 initiatives.</li>
+      <li>Estimate when Power BI shows it.</li>
     </ol>
   </div>
 </div>
@@ -257,7 +256,7 @@ outside SQL Server and the shared drive.</p>
   <dd>Every date check uses the time the export was created, read from inside the file. The filename is never read, so renaming a file changes nothing.</dd>
 
   <dt>Record keeping never changes the answer</dt>
-  <dd>The activity log, the ETL health row, the file log and the December SL5 check all run after the load. If one of them fails, it writes a log line or adds a warning. A load that reached PBI always reports its real result.</dd>
+  <dd>The activity log, the ETL health row and the file log all run after the load. If one of them fails, it writes a log line or adds a warning. A load that reached PBI always reports its real result.</dd>
 
   <dt>Two ways to reach the database</dt>
   <dd>SQLAlchemy models cover the app's own tables. PBI is reached with plain pyodbc, so the code controls the transaction, the lock and the merge procedure directly.</dd>

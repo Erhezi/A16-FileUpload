@@ -78,13 +78,6 @@
     #rulesNotice:not(:empty) { padding: .6rem .75rem 0; }
     #rulesNotice .alert { margin-bottom: .6rem; padding: .45rem .75rem; }
     #ruleError .alert { margin-bottom: 0; }
-
-    /* ── Year-end SL5 check, in the upload result ── */
-    .year-end-box { margin-top: 1rem; border: 1px solid var(--warning-color); border-radius: 6px; background: #FEF9EE; overflow: hidden; }
-    .year-end-box .year-end-title { padding: .6rem .85rem; font-size: .85rem; color: #7A4A06; }
-    .year-end-box .table-scroll { max-height: 320px; background: #FFFFFF; }
-    .year-end-name { min-width: 220px; white-space: normal; }
-    .status-other { background-color: #FEF9EE; color: #7A4A06; }
 </style>
 {% endblock %}
 
@@ -219,14 +212,6 @@
             </div>
         </div>
     </div>
-
-    <!-- Year-end rule note -->
-    <div class="alert alert-warning mt-3 mb-0" id="yearEndNote">
-        <i class="fas fa-calendar-day me-1"></i><strong>Special note:</strong>
-        initiatives with an SL5 Date from {{ year_end.label }} are adjusted by hand to take a special rule of
-        Year <strong>{{ year_end.year }}</strong>, Rule <strong>{{ year_end.rule_label }}</strong>.
-        Each uploaded file is checked for them, and any it has are listed under the upload result.
-    </div>
 </div>
 
 <!-- Upload & Refresh Confirmation Modal -->
@@ -340,12 +325,10 @@
     const RULES_CAN_EDIT = {{ can_edit_rules|tojson }};
     const RULE_CODES = {{ rule_codes|tojson }};
     const RULES_COLUMNS = RULES_CAN_EDIT ? 6 : 5;
-    const YEAR_END = {{ year_end|tojson }};
     const exactCurrency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
     let specialRules = [];
     let editingRule = null;   // The rule the editor is changing; null when adding.
     let deletingRule = null;
-    let yearEndInitiatives = null;  // From the latest file that passed its checks; null otherwise.
 
     function escapeHtml(value) {
         return String(value ?? '').replace(/[&<>"']/g, ch => (
@@ -505,86 +488,11 @@
                 <dt>${data.status === 'refreshed' ? 'Replaced load' : 'Current load'}</dt><dd>${previous}</dd>
             </dl>`;
         }
-        yearEndInitiatives = Array.isArray(data.year_end_initiatives) ? data.year_end_initiatives : null;
-        if (yearEndInitiatives) html += '<div id="yearEndPanel"></div>';
         if ((data.warnings || []).length) {
             html += `<div class="alert alert-warning mt-3 mb-0"><strong>Please review:</strong>
                 <ul>${data.warnings.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul></div>`;
         }
         document.getElementById('uploadResult').innerHTML = html;
-        renderYearEnd();
-    }
-
-    // ── Year-end SL5 check ──
-
-    function yearEndRuleCode() {
-        return `${YEAR_END.year}-${YEAR_END.rule_code}`;
-    }
-
-    // The rule column uses the live rules table, so it changes as soon as a rule is added.
-    function yearEndRuleCell(item) {
-        const rule = specialRules.find(r => Number(r.initiative_id) === Number(item.initiative_id));
-        if (rule) {
-            const code = `${rule.year}-${rule.rule_code}`;
-            const same = code.toLowerCase() === yearEndRuleCode().toLowerCase();
-            const edit = RULES_CAN_EDIT && !same
-                ? ` <button type="button" class="btn btn-link p-1 rule-action" title="Edit this rule" onclick="openRuleEditor(${Number(rule.record_id)})"><i class="fas fa-pen"></i></button>`
-                : '';
-            return same
-                ? `<span class="status-badge status-approved">Has ${escapeHtml(code)}</span>`
-                : `<span class="status-badge status-other" title="This initiative already has a different rule">Has ${escapeHtml(code)}</span>${edit}`;
-        }
-        if (item.loaded === false) {
-            return '<span class="small text-muted">Not loaded yet. Upload &amp; Refresh first.</span>';
-        }
-        if (!RULES_CAN_EDIT) return '<span class="small text-muted">No rule yet</span>';
-        return `<button type="button" class="btn btn-sm btn-outline-primary text-nowrap" onclick="quickAddYearEndRule(${Number(item.initiative_id)})">
-            <i class="fas fa-plus me-1"></i>Add ${escapeHtml(yearEndRuleCode())} rule</button>`;
-    }
-
-    function renderYearEnd() {
-        const panel = document.getElementById('yearEndPanel');
-        if (!panel || !yearEndInitiatives) return;
-        if (!yearEndInitiatives.length) {
-            panel.innerHTML = `<div class="small text-muted mt-3"><i class="fas fa-calendar-check me-1"></i>
-                No initiative in this file has an SL5 Date from ${escapeHtml(YEAR_END.label)}.</div>`;
-            return;
-        }
-        const count = yearEndInitiatives.length;
-        const rows = yearEndInitiatives.map(item => `<tr>
-            <td><strong>${escapeHtml(item.initiative_id)}</strong><div class="small text-muted">${escapeHtml(item.stage || '')}</div></td>
-            <td class="year-end-name">${escapeHtml(item.initiative_name)}</td>
-            <td class="text-nowrap">${formatDate(item.sl5_date)}</td>
-            <td class="text-end text-nowrap">${exactCurrency.format(Number(item.nbr) || 0)}</td>
-            <td class="text-end">${yearEndRuleCell(item)}</td>
-        </tr>`).join('');
-        panel.innerHTML = `<div class="year-end-box">
-            <div class="year-end-title">
-                <i class="fas fa-calendar-day me-1"></i><strong>${count} initiative${count === 1 ? '' : 's'}
-                with an SL5 Date from ${escapeHtml(YEAR_END.label)}.</strong>
-                Each takes a special rule of Year ${escapeHtml(YEAR_END.year)}, Rule ${escapeHtml(YEAR_END.rule_code)}.
-            </div>
-            <div class="table-responsive table-scroll">
-                <table class="table table-hover align-middle mb-0">
-                    <thead><tr><th>Initiative</th><th>Description</th><th>SL5 Date</th><th class="text-end">NBR</th><th class="text-end">Special Rule</th></tr></thead>
-                    <tbody>${rows}</tbody>
-                </table>
-            </div>
-        </div>`;
-    }
-
-    // Opens the rule editor filled in for the year-end rule, to review and save.
-    function quickAddYearEndRule(initiativeId) {
-        const item = (yearEndInitiatives || []).find(entry => Number(entry.initiative_id) === initiativeId);
-        if (!item) return;
-        openRuleEditor(undefined, {
-            initiative_id: item.initiative_id,
-            year: YEAR_END.year,
-            rule_code: YEAR_END.rule_code,
-            value_estimated: item.nbr,
-            comment: `Year-end rule: SL5 Date ${formatDate(item.sl5_date)} falls between ${formatDate(YEAR_END.start)} `
-                + `and ${formatDate(YEAR_END.end)}, so the SL5 Year Month is set to ${yearEndRuleCode()}.`,
-        });
     }
 
     async function loadWaveStatus({ keepTotals = false } = {}) {
@@ -761,7 +669,6 @@
         } catch (error) {
             renderSpecialRules(error.message);
         }
-        renderYearEnd();
     }
 
     function showRulesNotice(message) {
@@ -775,10 +682,10 @@
         return specialRules.find(rule => Number(rule.record_id) === recordId) || null;
     }
 
-    // recordId edits that rule; without it a new rule starts from `preset` or blank.
-    function openRuleEditor(recordId, preset) {
+    // recordId edits that rule; without it a new rule starts blank.
+    function openRuleEditor(recordId) {
         editingRule = recordId === undefined ? null : findRule(recordId);
-        const rule = editingRule || preset || {
+        const rule = editingRule || {
             initiative_id: '', year: String(new Date().getFullYear()), rule_code: 'Full', value_estimated: '', comment: ''
         };
         document.getElementById('ruleModalTitle').textContent = editingRule ? `Edit Special Rule ${editingRule.record_id}` : 'Add Special Rule';
