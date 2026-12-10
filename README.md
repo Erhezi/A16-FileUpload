@@ -1,36 +1,53 @@
 # File Upload
 
-Internal Flask app that lets procurement users load the weekly Wave export into
-the PBI tables behind the SCS Savings Power BI dashboard, without sending it to
-the data team. It was moved out of the Savings Tracker so it can run on its own.
+Internal Flask app where procurement users upload files that refresh database tables,
+without sending them to the data team. Each kind of upload is a **module**. The first is the
+**Wave File Refresh**, which loads the weekly Wave export into the PBI tables behind the SCS
+Savings Power BI dashboard. It began as a page in the Savings Tracker and is now this app's
+own code.
+
+Every module shares one flow: sign-in → the module's page → upload → checks → an exact copy to
+the archive folder → load into the target tables → activity log and ETL health. A module
+supplies only what is its own (how to read and load its file, plus any extras such as Wave's
+special rules), and its settings live in `modules.yaml`. See [Upload modules](#upload-modules).
 
 ## How it fits together
 
 | Concern | Where | Notes |
 | --- | --- | --- |
 | Sign-in | IIS Windows Authentication | Same method as the Savings Tracker |
-| Users and roles | `SCSFileIngestor.InternalUpload` (`Users`, `UserRoles`) | This app's own, separate from the tracker |
+| Upload modules | `modules.yaml` | One block per module: file types, archive folder, target tables, ETL health names |
+| Users and roles | `SCSFileIngestor.InternalUpload` (`Users`, `UserRoles`, `UserRoleAssignments`) | This app's own, separate from the tracker |
 | Activity log | `SCSFileIngestor.InternalUpload.UserActivityLog` | This app's own data |
 | Run history | `SCSFileIngestor.InternalUpload.ETLHealth` | Same columns as `MedlineReport.ETLHealth` |
 | Wave load target | `PBI` (`SCSSaving` schema) | Production. There is no test copy |
-| Special rules | `PBI.SCSSaving.SpecialRules` | Edited on the Wave File page by `FILEUPLOAD_SPECIAL_RULES_EDITORS` (default `dli2`) |
+| Special rules | `PBI.SCSSaving.SpecialRules` | Edited on the Wave File page by the logins in `special_rules_editors` (default `dli2`) |
 | Archived exports | `\\montefiore.org\centralfiles\data\Procurement PMO\dli2\FileUpload\WaveExport` | This app's own folder since 2026-11-11. Earlier copies are in `...\SavingsTrackerV2\Wave_Exports` |
 
 Only active people listed in `InternalUpload.Users` get in, and nobody is added
 automatically. Anyone else sees a Request Access page, and the attempt goes in the activity log.
-A role belongs to one module. The `wave_refresh` module has Admin and User, and both can
-do everything in it today.
+A role belongs to one module (`UserRoles.Module` is the module's key in `modules.yaml`), and a
+person can hold roles in several modules, one `UserRoleAssignments` row each. The
+`wave_refresh` module has Admin and User, and both can do everything in it today. The home page
+(`/`) takes someone with one module straight to it, and lists the modules for someone with
+several.
 
 There is no user management page. To add someone, run:
 
 ```sql
-INSERT INTO SCSFileIngestor.InternalUpload.Users (Username, FullName, Email, RoleID)
-SELECT 'jdoe', 'Jane Doe', 'jdoe@montefiore.org', ID
-FROM SCSFileIngestor.InternalUpload.UserRoles
-WHERE Name = 'User' AND Module = 'wave_refresh';
+INSERT INTO SCSFileIngestor.InternalUpload.Users (Username, FullName, Email)
+VALUES ('jdoe', 'Jane Doe', 'jdoe@montefiore.org');
+
+-- Once per module the person needs:
+INSERT INTO SCSFileIngestor.InternalUpload.UserRoleAssignments (UserID, RoleID)
+SELECT u.ID, r.ID
+FROM SCSFileIngestor.InternalUpload.Users u
+JOIN SCSFileIngestor.InternalUpload.UserRoles r ON r.Name = 'User' AND r.Module = 'wave_refresh'
+WHERE u.Username = 'jdoe';
 ```
 
-`Username` is the Windows login without the domain. Set `IsActive` to 0 to turn someone off.
+`Username` is the Windows login without the domain. Set `IsActive` to 0 to turn someone off
+everywhere, or delete one `UserRoleAssignments` row to take away one module.
 
 ## What a refresh does
 
@@ -40,15 +57,18 @@ nothing, and **Upload & Refresh**:
 1. Validates the workbook: `initiative` tab, required columns, L0-L5 rows (submitted
    L1-L5 stages become `SL1`-`SL5`), unique whole-number IDs, staging column lengths,
    and a creation date that is not in the future, not older than
-   `FILEUPLOAD_WAVE_MAX_EXPORT_AGE_DAYS` (default 10) and not older than the data already loaded.
-2. Archives the exact upload to `FILEUPLOAD_WAVE_ARCHIVE_PATH` as
+   `max_export_age_days` (10) and not older than the data already loaded.
+2. Archives the exact upload to `archive_path` as
    `<upload time>_created_<native creation time>_<original name>`, both in Eastern time.
 3. In one transaction on `PBI`: clears and reloads `SCSSaving.Initiatives_stg`, runs
    `SCSSaving.sp_MergeInitiativesFromStage`, and reads savings by channel from
    `SCSSaving.vw_MainSavings` before and after. Any failure rolls back. The
    `WaveL5.refresh` application lock keeps it from overlapping `refresh_wave.py`.
 4. Records the attempt in the activity log and in `InternalUpload.ETLHealth`.
-5. Estimates when Power BI will show the load, from the `FILEUPLOAD_WAVE_PBI_*` schedule settings.
+5. Estimates when Power BI will show the load, from the `power_bi` schedule.
+
+The table, view and procedure names, the archive folder and the schedule are in the
+`wave_refresh` block of `modules.yaml`. The code is in `app/modules/wave/`.
 
 ### Which date counts
 
@@ -63,10 +83,10 @@ date in the filename is only a label and is never read, so renaming a file chang
 A file with neither is refused. The date, in Eastern time, is also written as `loaded stamp`,
 which the dashboard views report as `Last Update Date`.
 
-`app/utils/wave_refresh.py` started as a copy of the tracker's module. Its business rules
-must stay in step with the WaveL5 `fileprocess.ipynb`, where `native_created_at` is the
-source of the date rule. The tracker carries an identical copy of this module. Keep the two
-identical until one of the apps is retired.
+`app/modules/wave/export.py` started as a copy of the Savings Tracker's module, but it is
+now this app's own and does not need to match the tracker's copy. Its transformation still
+follows the WaveL5 `fileprocess.ipynb`, where `native_created_at` is the source of the date
+rule, because that notebook and this app load the same tables.
 
 ## Special rules
 
@@ -77,9 +97,9 @@ which use `[Year]-[Rule Code]` instead. So **Rule Code** is a two-digit month (`
 key, so an initiative has at most one rule. It can't be changed once the rule exists: to move
 a rule to another initiative, delete it and add a new one.
 
-Everyone with Wave access sees the table. Only the Windows logins in
-`FILEUPLOAD_SPECIAL_RULES_EDITORS` (comma-separated, default `dli2`) can add, change or
-delete a rule. Changes apply to the views at once and reach Power BI at its next scheduled
+Everyone with Wave access sees the table. Only the Windows logins in `special_rules_editors`
+in `modules.yaml` (default `dli2`; on a server, `FILEUPLOAD_WAVE_SPECIAL_RULES_EDITORS`,
+comma-separated) can add, change or delete a rule. Changes apply to the views at once and reach Power BI at its next scheduled
 refresh. A rule must name an initiative that is in `SCSSaving.Initiatives`, since a rule for
 any other ID changes nothing. Every attempt is logged with what changed (see below).
 
@@ -96,21 +116,23 @@ Annualized). For an editor, each loaded initiative without a rule has an **Add 2
 button. It opens the rule editor already filled in, with Value Estimated set to the NBR. Nothing
 is saved until Save is pressed. An initiative that is in the file but not loaded yet can't take
 a rule until Upload & Refresh. The window and rule are `YEAR_END_WINDOW` and `YEAR_END_RULE`
-in `app/utils/special_rules.py`.
+in `app/modules/wave/special_rules.py`.
 
 ## Activity log
 
-Each row in `InternalUpload.UserActivityLog` is one user action:
+Each row in `InternalUpload.UserActivityLog` is one user action. `UploadType` is the
+module's `upload_type` (`WAVE`), or `APP` for anything outside a module, such as the home page.
 
 | ActivityType | Written when |
 | --- | --- |
-| `PAGE_VIEW` | The upload page is opened |
+| `PAGE_VIEW` | A module's page is opened |
 | `ACCESS_DENIED` | Someone without access reaches a page or API, or an upload fails the session token check |
 | `FILE_VALIDATE` | A file goes through Check File Only, whether it passes or not |
-| `FILE_REFRESH` | A load is attempted. `Status` is `success` only if PBI was updated |
+| `FILE_REFRESH` | A load is attempted. `Status` is `success` only if the target was updated |
 | `SPECIAL_RULE_ADD`, `SPECIAL_RULE_UPDATE`, `SPECIAL_RULE_DELETE` | An editor saves a special rule. `Message` holds the rule, or for a change only the fields that changed, before and after |
 
-For uploads, `DetailJson` holds only `mode`, `database_updated` and `realization_year`.
+For uploads, `DetailJson` holds only the receipt fields the module names: `mode` and
+`database_updated`, plus `realization_year` for Wave.
 `FileSizeKB` is rounded up to a whole KB, as Windows Explorer shows it. A failed log write never changes what
 the user sees, so a load that reached PBI still reports its real result; the failure goes
 to `app.log` instead (see [Logs](#logs)). That also means **a missing log table does not stop the app**,
@@ -128,8 +150,9 @@ ORDER BY StartedAt DESC;
 
 ## ETL health
 
-Each **Upload & Refresh** attempt adds one row to `InternalUpload.ETLHealth`, which has the
-same columns as `MedlineReport.ETLHealth`. **Check File Only** adds none.
+Each **Upload & Refresh** attempt, in any module, adds one row to `InternalUpload.ETLHealth`,
+which has the same columns as `MedlineReport.ETLHealth`. **Check File Only** adds none. The
+names come from the module's `etl_health` and `target` blocks; for Wave:
 
 | Column | Value |
 | --- | --- |
@@ -147,6 +170,65 @@ same columns as `MedlineReport.ETLHealth`. **Check File Only** adds none.
 As with the activity log, a failed write here never changes what the user sees. It goes to
 `app.log` instead.
 
+## Upload modules
+
+### How the code is laid out
+
+| Path | Holds |
+| --- | --- |
+| `modules.yaml` | One block per module. Its name is the module key, which `UserRoles.Module` uses |
+| `app/core/module.py` | `UploadModule`, the base class: the hooks a module fills in and the settings it reads |
+| `app/core/pipeline.py` | The upload flow every module shares, from file to receipt, logs and ETL health |
+| `app/core/routes.py` | The page, `/status` and `/upload` every module gets, each behind a role in the module |
+| `app/core/registry.py` | Builds the modules listed in `modules.yaml` when the app starts |
+| `app/core/target_db.py`, `archive.py`, `power_bi.py`, `csrf.py` | Target connections and table name checks, the archive copy, the Power BI estimate, the session token |
+| `app/modules/wave/` | The Wave module: `export.py` (workbook checks), `database.py` (the PBI load), `special_rules.py` and `routes.py` (special rules) |
+| `app/templates/upload.html` | A page that works for any module. Wave has its own, `wave_refresh.html` |
+
+Each module gets `/<url>` for its page and `/api/<url>/status` and `/api/<url>/upload` for its
+API, on a blueprint named after its key. A module adds its own routes under `/api/<url>`, as
+Wave does for special rules.
+
+### What the shared flow does
+
+1. **Sign-in and access.** The person needs a role in the module. A refusal is logged as `ACCESS_DENIED`.
+2. **Session token.** Every upload and change carries the page's token.
+3. **File type.** The extension must be in the module's `accept` list.
+4. **`parse()`** (the module's): reads and checks the file without touching a database. Any
+   problem raises `UploadError`, which the user sees with its details.
+5. **Check File Only:** `compare()` (optional) takes a read-only look at the target. Nothing is loaded.
+6. **Upload & Refresh:** the exact bytes are saved to `archive_path` and read back to check
+   them; then `load()` (the module's) writes the target, all or nothing. A failed archive copy
+   stops the load.
+7. **Records.** The activity log and, for a load, ETL health. A failed write never changes the result.
+8. **`after_upload()`** (optional): follow-up checks, such as Wave's year-end list. A failure
+   here only adds a warning.
+
+### Adding an upload module
+
+Say the new upload is the *XYZ refresh*:
+
+1. **Code.** Create `app/modules/xyz/__init__.py` with a subclass of `UploadModule`. Write
+   `parse()` to return a `ParsedUpload` (or a subclass carrying what you read) and `load()` to
+   write the target in one transaction. Override `compare()`, `after_upload()`, `status()`,
+   `page_context()`, `archive_name()` or `register_routes()` only if the module needs them.
+   `tests/test_modules.py` has `XyzModule`, a complete module in about 25 lines.
+2. **Settings.** Add a block to `modules.yaml`. Copy Wave's, then set `handler:
+   app.modules.xyz:XyzModule`, a new `url`, `upload_type` and `env_prefix`, the `target` tables,
+   `archive_path` and `etl_health` names. Use `template: upload.html` to start with the shared page.
+3. **Roles.** Add the module's roles and give them to people:
+   ```sql
+   INSERT INTO SCSFileIngestor.InternalUpload.UserRoles (Name, Module) VALUES ('User', 'xyz_refresh');
+   ```
+   then a `UserRoleAssignments` row per person, as in the SQL near the top.
+4. **Access.** Give the app pool account write access to the new `archive_path` and the rights
+   the load needs on the target database.
+5. **Tests.** Add tests for `parse()` and `load()`. The app checks every module's settings when
+   it starts, so a typo in `modules.yaml` stops the app instead of an upload.
+
+A module that needs more than `upload.html` shows can extend it (blocks `intro`,
+`upload_note`, `panels`, `confirm_note` and `module_js`) or have its own page, as Wave does.
+
 ## Run locally
 
 ```powershell
@@ -160,9 +242,9 @@ Open <http://127.0.0.1:5016/fileupload/>. You are signed in as your Windows logi
 be listed in `InternalUpload.Users` because local runs use the same table as the server. The
 server only listens on this machine.
 
-**Upload & Refresh is off in development** because `PBI` is production. Check File Only
-works and is read-only. To load from a local run on purpose, set
-`FILEUPLOAD_WAVE_REFRESH_ENABLED=true` in `.env`.
+**Upload & Refresh is off in development** for every module, because the targets are
+production. Check File Only works and is read-only. To load from a local run on purpose, set
+the module's variable in `.env`, such as `FILEUPLOAD_WAVE_REFRESH_ENABLED=true`.
 
 ## Tests
 
@@ -182,8 +264,10 @@ The app can sit in any folder. `D:\FileUpload\A16-FileUpload` is only the expect
 `web.config` follows the folder IIS points at, except `scriptProcessor`, which IIS needs as a
 fixed path. Step 3 fills that in.
 
-The app's tables already exist in `SCSFileIngestor`. On a new database, run
-`migration/create_internal_upload_schema.sql` first. It is safe to re-run.
+The app's tables already exist in `SCSFileIngestor`. Run
+`migration/create_internal_upload_schema.sql` there once more for the 2026-12-03 change, which
+adds `UserRoleAssignments`, copies each user's role into it and drops `Users.RoleID`. On a new
+database, run it first. It is safe to re-run.
 
 1. Copy the app to the server. Do not copy `.venv`, `.env` or `logs`.
 2. In that folder, create the virtual environment:
@@ -200,8 +284,9 @@ The app's tables already exist in `SCSFileIngestor`. On a new database, run
    `DM_MONTYNT\APP_MMC_ProcurementServer_Users`. That group is `db_owner` on
    `SCSFileIngestor` and `PBI`, so no new grants are needed.
 7. Give the pool account Read on the app folder and Modify on `logs`. Without Modify, every
-   request answers 500. It also needs write access to the `WaveExport` and `app_logs` folders
-   on the shared drive, which `DM_MONTYNT\MonteFs_Data_Procurement PMO_Modify` has.
+   request answers 500. It also needs write access to the `app_logs` folder and to each
+   module's `archive_path` on the shared drive (`WaveExport` for Wave), which
+   `DM_MONTYNT\MonteFs_Data_Procurement PMO_Modify` has.
 8. Create an IIS site with the app folder as its physical path, that pool, and an http binding
    on port 8070. Allow port 8070 through the server's firewall. If IIS answers 500.19 saying the
    `handlers` section is locked, run
@@ -242,6 +327,13 @@ as `DB_SERVER` or `SECRET_KEY`, never changes this app. Highest first, a value c
 3. `.env` in the app folder, which never replaces a value already set
 4. The default in `app/config.py`
 
+Each upload module's settings are in `modules.yaml`, and any single value there can be replaced
+the same way, with `FILEUPLOAD_<env_prefix>_<path in capitals, joined by _>`: for example
+`FILEUPLOAD_WAVE_ARCHIVE_PATH`, `FILEUPLOAD_WAVE_TARGET_SERVER` or
+`FILEUPLOAD_WAVE_POWER_BI_LEAD_MINUTES`. A list takes comma-separated values. Blank connection
+values in a module's `target` use the shared `FILEUPLOAD_DB_*` settings. Keep passwords out of
+`modules.yaml`; set `FILEUPLOAD_<env_prefix>_TARGET_PASSWORD` instead.
+
 Settings are read when a process starts. A `web.config` change restarts the app by itself. A
-`.env` change needs an app pool recycle, or a restart of `run.py` locally. See `.env.example`
-for what is usually set and `app/config.py` for everything else.
+`.env` or `modules.yaml` change needs an app pool recycle, or a restart of `run.py` locally.
+See `.env.example` for what is usually set, `app/config.py` and `modules.yaml` for everything else.

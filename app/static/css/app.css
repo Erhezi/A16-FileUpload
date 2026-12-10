@@ -289,3 +289,51 @@ footer.site-footer hr { border-color: rgba(255,255,255,.12); margin: 1.25rem 0 0
     letter-spacing: 0.04em;
     margin-bottom: 0.4rem;
 }
+
+/* ── Upload pages (wave_refresh.html, upload.html) ── */
+/* Filter bar and status badges match the Savings Tracker dashboard. */
+.filter-section {
+    background-color: #FFFFFF;
+    padding: 1rem 1.25rem;
+    border-radius: 6px;
+    border: 1px solid #DDE3EA;
+    margin-bottom: 1.25rem;
+}
+.status-badge {
+    padding: 0.22rem 0.75rem;
+    border-radius: 3px;
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    display: inline-block;
+}
+.status-submitted { background-color: #EFF5FC; color: #004D80; }
+.status-approved { background-color: #F0FBF5; color: #0E4D2D; }
+.status-rejected { background-color: #FDF3F2; color: #7B2218; }
+#uploadResult:not(:empty) { margin-top: 1rem; }
+.alert ul { margin: .4rem 0 0; padding-left: 1.1rem; }
+.result-facts {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: .35rem 1rem;
+    margin: 0;
+    font-size: .85rem;
+}
+.result-facts dt { color: var(--text-muted); font-weight: 600; }
+.result-facts dd { margin: 0; word-break: break-word; }
+.result-facts .status-badge { margin: 0 .3rem .3rem 0; }
+.history-file { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.split-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    min-height: 50px;
+    padding-top: .5rem;
+    padding-bottom: .5rem;
+}
+.split-header .btn { padding: .2rem .7rem; font-size: .8rem; }
+/* Tables stop at 400px and scroll, keeping their header row in view. */
+.table-scroll { max-height: 400px; overflow-y: auto; }
+.table-scroll thead th { position: sticky; top: 0; z-index: 2; }

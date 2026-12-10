@@ -1,8 +1,9 @@
 """
-Auth, activity log and upload flow, run against in-memory SQLite.
+Auth, activity log and the Wave upload flow, run against in-memory SQLite.
 
 No test touches SQL Server: the PBI calls and the archive are replaced, while
-parse_export runs for real on a generated workbook.
+parse_export runs for real on a generated workbook. tests/test_modules.py covers
+modules.yaml and a second module.
 """
 import io
 import json
@@ -22,39 +23,38 @@ import openpyxl
 import pyodbc
 import pytest
 
+import app.modules.wave as wave
 from app import create_app, db
-from app.api import special_rules as rules_api
-from app.api import wave_refresh as wave_api
 from app.config import DEFAULT_SERVER, DevelopmentConfig, ProductionConfig, TestingConfig
-from app.models import WAVE_REFRESH, ETLHealth, User, UserActivityLog, UserRole
-from app.utils import activity, etl_health, special_rules
-from app.utils.log_file import AppendFileHandler
-from app.utils.timezone import now_eastern
-from app.utils.wave_refresh import (
+from app.core import csrf, pipeline
+from app.core import routes as core_routes
+from app.core.archive import save_copy
+from app.core.power_bi import PowerBiSchedule
+from app.models import ETLHealth, User, UserActivityLog, UserRole, UserRoleAssignment
+from app.modules.wave import routes as rules_api
+from app.modules.wave import special_rules
+from app.modules.wave.export import (
     SOURCE_TO_STAGING,
-    PowerBiSchedule,
     WaveRefreshError,
-    archive_export,
     check_not_older,
     native_created_at,
     parse_export,
 )
+from app.utils import activity, etl_health
+from app.utils.activity import ACCESS_DENIED
+from app.utils.log_file import AppendFileHandler
+from app.utils.timezone import now_eastern
 from set_server_path import script_processor, update_web_config
+from support import PAGE, ROOT, WAVE, csrf_token, log_rows, module_settings, windows_user
 
-ROOT =os.path.dirname(os.path.dirname(__file__))
 EXCEL_PLACEHOLDER = (1980, 1, 1, 0, 0, 0)
 CORE_NO_CREATED = (
     b'<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
     b'xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
     b'<dcterms:modified xsi:type="dcterms:W3CDTF">2016-04-08T11:28:09Z</dcterms:modified></cp:coreProperties>'
 )
-PAGE = '/wave-refresh'
 STATUS = '/api/wave-refresh/status'
 UPLOAD = '/api/wave-refresh/upload'
-
-
-def windows_user(name):
-    return {'REMOTE_USER': f'DM_MONTYNT\\{name}'}
 
 
 def export_bytes(sl5_dates=None):
@@ -111,46 +111,6 @@ def wave_native(utc_time):
 
 
 @pytest.fixture
-def file_log(tmp_path, monkeypatch):
-    """Point the log file at a temp folder. List it before `client` so the app picks it up."""
-    path = tmp_path / 'logs' / 'app.log'
-    monkeypatch.setattr(TestingConfig, 'LOG_FILE', str(path))
-    yield path
-    logger = logging.getLogger('app')
-    for handler in logger.handlers[:]:
-        if isinstance(handler, logging.FileHandler):
-            logger.removeHandler(handler)
-            handler.close()
-    logger.setLevel(logging.NOTSET)
-
-
-@pytest.fixture
-def app():
-    app = create_app('testing')
-    app.config['WAVE_REFRESH_ENABLED'] = True
-    with app.app_context():
-        db.create_all()
-        roles = {name: UserRole(name=name, module=WAVE_REFRESH) for name in ('Admin', 'User')}
-        other_module = UserRole(name='User', module='another_module')
-        db.session.add_all([*roles.values(), other_module])
-        db.session.flush()
-        db.session.add_all([
-            User(username='uploader', full_name='Una Loader', email='', role_id=roles['User'].id, is_active=True),
-            User(username='boss', full_name='Bo Ss', email='', role_id=roles['Admin'].id, is_active=True),
-            User(username='outsider', full_name='Out Sider', email='', role_id=other_module.id, is_active=True),
-            User(username='gone', full_name='Gone User', email='', role_id=roles['User'].id, is_active=False),
-        ])
-        db.session.commit()
-        yield app
-        db.session.remove()
-
-
-@pytest.fixture
-def client(app):
-    return app.test_client()
-
-
-@pytest.fixture
 def pbi(monkeypatch):
     """Replace every PBI and archive call, recording what ran."""
     calls = []
@@ -161,17 +121,12 @@ def pbi(monkeypatch):
             return result
         return fake
 
-    monkeypatch.setattr(wave_api, 'current_totals', record('totals', {'realization_year': 2026, 'savings': []}))
-    monkeypatch.setattr(wave_api, 'compare_with_database', record('compare', {'previous_staging_rows': 9}))
-    monkeypatch.setattr(wave_api, 'archive_export', record('archive', 'archive/copy.xlsx'))
-    monkeypatch.setattr(wave_api, 'apply_refresh', record('refresh', {'savings': []}))
-    monkeypatch.setattr(wave_api, 'loaded_initiatives', record('loaded', {101}))
+    monkeypatch.setattr(wave, 'current_totals', record('totals', {'realization_year': 2026, 'savings': []}))
+    monkeypatch.setattr(wave, 'compare_with_database', record('compare', {'previous_staging_rows': 9}))
+    monkeypatch.setattr(pipeline, 'save_copy', record('archive', 'archive/copy.xlsx'))
+    monkeypatch.setattr(wave, 'apply_refresh', record('refresh', {'savings': []}))
+    monkeypatch.setattr(wave, 'loaded_initiatives', record('loaded', {101}))
     return calls
-
-
-def csrf_token(client, username='uploader'):
-    html = client.get(PAGE, environ_overrides=windows_user(username)).get_data(as_text=True)
-    return re.search(r'WAVE_CSRF_TOKEN = "([^"]+)"', html).group(1)
 
 
 def post_upload(client, mode, token, username='uploader', content=None, file_name=None):
@@ -185,11 +140,6 @@ def post_upload(client, mode, token, username='uploader', content=None, file_nam
         content_type='multipart/form-data',
         environ_overrides=windows_user(username),
     )
-
-
-def log_rows(activity_type=None):
-    query = UserActivityLog.query.order_by(UserActivityLog.id)
-    return (query.filter_by(activity_type=activity_type) if activity_type else query).all()
 
 
 # --- Authentication -----------------------------------------------------------
@@ -217,7 +167,7 @@ def test_person_not_on_the_list_is_denied_and_never_added(client):
     assert 'Request Access' in page
     assert 'newperson' in page
     assert User.query.filter_by(username='newperson').count() == 0
-    row = log_rows(wave_api.ACCESS_DENIED)[0]
+    row = log_rows(ACCESS_DENIED)[0]
     assert (row.username, row.role_name) == ('newperson', None)
 
 
@@ -231,14 +181,14 @@ def test_admin_and_user_can_both_use_the_module(client, pbi, username):
 
 
 def test_inactive_user_cannot_use_a_module_even_with_a_role():
-    role = UserRole(name='User', module=WAVE_REFRESH)
-    assert User(is_active=True, role=role).can_use_module(WAVE_REFRESH)
-    assert not User(is_active=False, role=role).can_use_module(WAVE_REFRESH)
+    role = UserRole(name='User', module=WAVE)
+    assert User(is_active=True, roles=[role]).can_use_module(WAVE)
+    assert not User(is_active=False, roles=[role]).can_use_module(WAVE)
 
 
 def test_migration_seeds_the_module_the_app_checks():
     script = open(os.path.join(ROOT, 'migration', 'create_internal_upload_schema.sql'), encoding='utf-8').read()
-    assert f"r.Module = '{WAVE_REFRESH}'" in script
+    assert f"r.Module = '{WAVE}'" in script
 
 
 @pytest.mark.parametrize('username', ['newperson', 'outsider'])
@@ -248,12 +198,12 @@ def test_anyone_without_a_wave_refresh_role_is_denied_everywhere(client, pbi, us
     assert client.get(STATUS, environ_overrides=env).status_code == 403
     assert post_upload(client, 'refresh', 'x', username=username).status_code == 403
     assert 'refresh' not in pbi
-    assert len(log_rows(wave_api.ACCESS_DENIED)) == 3
+    assert len(log_rows(ACCESS_DENIED)) == 3
 
 
 def test_inactive_user_is_denied_and_logged(client):
     assert client.get(PAGE, environ_overrides=windows_user('gone')).status_code == 403
-    assert log_rows(wave_api.ACCESS_DENIED)[0].username == 'gone'
+    assert log_rows(ACCESS_DENIED)[0].username == 'gone'
 
 
 # --- Activity log -------------------------------------------------------------
@@ -328,7 +278,7 @@ def test_refresh_success_is_logged_and_shown_in_history(client, pbi):
 
 def test_history_is_limited_to_the_configured_target(app, client, pbi):
     post_upload(client, 'refresh', csrf_token(client))
-    app.config['WAVE_DB_SERVER'] = 'another-server'
+    module_settings(app)['target']['server'] = 'another-server'
     status = client.get(STATUS, environ_overrides=windows_user('uploader')).json
     assert status['history'] == []
     assert status['last_refresh'] is None
@@ -337,7 +287,7 @@ def test_history_is_limited_to_the_configured_target(app, client, pbi):
 def test_refresh_database_error_is_reported_and_logged(client, pbi, monkeypatch):
     def fail(*args):
         raise pyodbc.Error('42000', '[42000] [SQL Server]Merge failed (SQLExecDirectW)')
-    monkeypatch.setattr(wave_api, 'apply_refresh', fail)
+    monkeypatch.setattr(wave, 'apply_refresh', fail)
     response = post_upload(client, 'refresh', csrf_token(client))
     assert response.status_code == 502
     assert response.json['details'] == ['Merge failed']
@@ -349,7 +299,7 @@ def test_refresh_database_error_is_reported_and_logged(client, pbi, monkeypatch)
 def test_refresh_guard_error_keeps_its_status_code(client, pbi, monkeypatch):
     def busy(*args):
         raise WaveRefreshError('Another Wave refresh is running.', status_code=409)
-    monkeypatch.setattr(wave_api, 'apply_refresh', busy)
+    monkeypatch.setattr(wave, 'apply_refresh', busy)
     assert post_upload(client, 'refresh', csrf_token(client)).status_code == 409
     assert log_rows('FILE_REFRESH')[0].status == 'failed'
 
@@ -357,7 +307,7 @@ def test_refresh_guard_error_keeps_its_status_code(client, pbi, monkeypatch):
 def test_unexpected_error_is_still_logged(client, pbi, monkeypatch):
     def crash(*args):
         raise ValueError('boom')
-    monkeypatch.setattr(wave_api, 'apply_refresh', crash)
+    monkeypatch.setattr(wave, 'apply_refresh', crash)
     assert post_upload(client, 'refresh', csrf_token(client)).status_code == 500
     assert log_rows('FILE_REFRESH')[0].status == 'failed'
 
@@ -365,16 +315,16 @@ def test_unexpected_error_is_still_logged(client, pbi, monkeypatch):
 def test_archive_failure_stops_the_load(client, pbi, monkeypatch):
     def no_share(*args):
         raise OSError('share unavailable')
-    monkeypatch.setattr(wave_api, 'archive_export', no_share)
+    monkeypatch.setattr(pipeline, 'save_copy', no_share)
     response = post_upload(client, 'refresh', csrf_token(client))
     assert response.status_code == 500
     assert 'refresh' not in pbi
 
 
 def test_bad_schedule_settings_stop_the_load_before_it_starts(app, client, pbi):
-    app.config['WAVE_PBI_FIRST_REFRESH'] = 'not-a-time'  # The page itself cannot render with this.
+    module_settings(app)['power_bi']['first_refresh'] = 'not-a-time'  # The page itself cannot render with this.
     with client.session_transaction() as session:
-        session[wave_api.CSRF_SESSION_KEY] = 'known-token'
+        session[csrf.SESSION_KEY] = 'known-token'
     assert post_upload(client, 'refresh', 'known-token').status_code == 500
     assert pbi == []
 
@@ -393,9 +343,9 @@ def test_log_failure_does_not_change_the_refresh_result(client, pbi, monkeypatch
 def test_status_survives_an_unreadable_log(client, pbi, monkeypatch):
     from sqlalchemy.exc import SQLAlchemyError
 
-    def unreadable():
+    def unreadable(module):
         raise SQLAlchemyError('no table')
-    monkeypatch.setattr(wave_api, '_history', unreadable)
+    monkeypatch.setattr(core_routes, 'history', unreadable)
     response = client.get(STATUS, environ_overrides=windows_user('uploader'))
     assert response.status_code == 200
     assert response.json['history_error']
@@ -431,7 +381,7 @@ def test_etl_health_points_at_the_app_log(file_log, client, pbi):
 def test_etl_health_times_the_run_from_its_start_in_whole_seconds(app, monkeypatch):
     started = now_eastern()
     monkeypatch.setattr(etl_health, 'now_eastern', lambda: started + timedelta(seconds=6, milliseconds=900))
-    etl_health.log_wave_refresh({'status': 'refreshed', 'rows': 2}, started)
+    etl_health.log_run(app.extensions['upload_modules'][WAVE], {'status': 'refreshed', 'rows': 2}, started)
     row = ETLHealth.query.one()
     assert row.duration == 6
     assert row.last_run_time == started.replace(tzinfo=None)
@@ -445,7 +395,7 @@ def test_check_file_only_writes_no_etl_health_row(client, pbi):
 def test_failed_load_is_recorded_as_fail_with_no_rows(client, pbi, monkeypatch):
     def rejected(*args):
         raise pyodbc.Error('42000', '[42000] [SQL Server]Merge failed (SQLExecDirectW)')
-    monkeypatch.setattr(wave_api, 'apply_refresh', rejected)
+    monkeypatch.setattr(wave, 'apply_refresh', rejected)
     post_upload(client, 'refresh', csrf_token(client))
     row = ETLHealth.query.one()
     assert row.task_status == 'FAIL'
@@ -467,7 +417,7 @@ def test_refused_file_is_recorded_as_fail_before_archiving(client, pbi):
 def test_attempts_that_never_start_write_no_etl_health_row(client, app, pbi):
     token = csrf_token(client)
     post_upload(client, 'refresh', 'wrong-token')
-    app.config['WAVE_REFRESH_ENABLED'] = False
+    module_settings(app)['refresh_enabled'] = False
     post_upload(client, 'refresh', token)
     assert ETLHealth.query.count() == 0
 
@@ -485,7 +435,7 @@ def test_etl_health_failure_changes_nothing_else(file_log, client, pbi, monkeypa
     assert 'RuntimeError: etl table offline' in text
 
 
-@pytest.mark.parametrize('model', [ETLHealth, User, UserRole, UserActivityLog])
+@pytest.mark.parametrize('model', [ETLHealth, User, UserRole, UserRoleAssignment, UserActivityLog])
 def test_model_matches_the_migration(model):
     script = open(os.path.join(ROOT, 'migration', 'create_internal_upload_schema.sql'), encoding='utf-8').read()
     block = script[script.index(f'CREATE TABLE InternalUpload.{model.__tablename__} ('):]
@@ -509,7 +459,7 @@ def test_failed_log_write_is_kept_in_the_log_file(file_log, client, pbi, monkeyp
 
 
 def test_unhandled_error_is_kept_in_the_log_file(file_log, client, monkeypatch):
-    monkeypatch.setattr(wave_api, 'parse_export', lambda *args, **kwargs: 1 / 0)
+    monkeypatch.setattr(wave, 'parse_export', lambda *args, **kwargs: 1 / 0)
     token = csrf_token(client)
     post_upload(client, 'validate', token)
     assert 'ZeroDivisionError' in file_log.read_text(encoding='utf-8')
@@ -648,7 +598,7 @@ def test_archive_name_has_upload_and_creation_timestamps(tmp_path):
         today=date(2026, 11, 4),
     )
     uploaded = datetime(2026, 11, 4, 16, 30, 27, 123456)
-    path = archive_export(str(tmp_path), export, uploaded)
+    path = save_copy(str(tmp_path), wave.WaveModule(WAVE).archive_name(export, uploaded), export.content)
     assert os.path.basename(path) == (
         '20261104_163027_123456_created_20261102_160546_'
         'Full_export_for_admin_use_only_-_Wave_-_20261102_16h05m.xlsx'
@@ -672,7 +622,7 @@ def test_wrong_csrf_token_is_refused_and_logged(client, pbi):
     csrf_token(client)
     assert post_upload(client, 'refresh', 'wrong').status_code == 400
     assert 'refresh' not in pbi
-    assert 'session token' in log_rows(wave_api.ACCESS_DENIED)[0].message
+    assert 'session token' in log_rows(ACCESS_DENIED)[0].message
 
 
 def test_non_ascii_csrf_token_is_refused_cleanly(client, pbi):
@@ -681,7 +631,7 @@ def test_non_ascii_csrf_token_is_refused_cleanly(client, pbi):
 
 
 def test_refresh_is_refused_when_loading_is_off(app, client, pbi):
-    app.config['WAVE_REFRESH_ENABLED'] = False
+    module_settings(app)['refresh_enabled'] = False
     token = csrf_token(client)
     response = post_upload(client, 'refresh', token)
     assert response.status_code == 403
@@ -690,7 +640,7 @@ def test_refresh_is_refused_when_loading_is_off(app, client, pbi):
 
 
 def test_page_disables_loading_when_it_is_off(app, client):
-    app.config['WAVE_REFRESH_ENABLED'] = False
+    module_settings(app)['refresh_enabled'] = False
     html = client.get(PAGE, environ_overrides=windows_user('uploader')).get_data(as_text=True)
     assert 'WAVE_REFRESH_ENABLED = false' in html
     assert 'Loading is turned off' in html
@@ -704,8 +654,8 @@ def test_oversized_upload_gets_a_readable_error(app, client):
     assert 'larger than' in response.json['error']
 
 
-def test_root_redirects_to_the_upload_page(client):
-    response = client.get('/')
+def test_root_takes_a_one_module_user_straight_to_its_page(client):
+    response = client.get('/', environ_overrides=windows_user('uploader'))
     assert response.status_code == 302
     assert response.location.endswith(PAGE)
 
@@ -737,7 +687,8 @@ def test_unset_environment_means_production():
 
 SHOW_SETTINGS = (
     "import run; c = run.app.config; "
-    "print(run.ENV, c['DB_SERVER'], c['WAVE_DB_SERVER'], c['DB_DRIVER'], c['SECRET_KEY'], c['WAVE_ARCHIVE_PATH'], sep='|')"
+    "w = c['UPLOAD_MODULES']['wave_refresh']; "
+    "print(run.ENV, c['DB_SERVER'], w['target']['server'], c['DB_DRIVER'], c['SECRET_KEY'], w['archive_path'], sep='|')"
 )
 
 
@@ -852,8 +803,8 @@ def test_prefix_handles_the_paths_wfastcgi_passes_in():
     )
     result = run_python(code, FILEUPLOAD_SECRET_KEY='x')
     assert result.stdout.splitlines() == [
-        '/fileupload 302 /fileupload/wave-refresh',
-        '/FileUpload/ 302 /fileupload/wave-refresh',
+        '/fileupload 401 None',
+        '/FileUpload/ 401 None',
         '/ 308 /fileupload/',
         '/fileupload/wave-refresh 401 None',
         '/fileupload/static/css/app.css 200 None',
@@ -862,7 +813,7 @@ def test_prefix_handles_the_paths_wfastcgi_passes_in():
 
 def test_development_keeps_loading_off_by_default():
     result = run_python(
-        "from app.config import config; print(config['development'].WAVE_REFRESH_ENABLED)"
+        "from app.config import config; print(config['development'].UPLOAD_MODULES['wave_refresh']['refresh_enabled'])"
     )
     assert result.stdout.split() == ['False']
 
@@ -872,8 +823,7 @@ def test_development_keeps_loading_off_by_default():
 # ---------------------------------------------------------------------------
 
 def server_schedule():
-    names = [name for name in dir(ProductionConfig) if name.startswith('WAVE_PBI_')]
-    return PowerBiSchedule.from_config({name: getattr(ProductionConfig, name) for name in names})
+    return PowerBiSchedule.from_settings(ProductionConfig.UPLOAD_MODULES[WAVE]['power_bi'])
 
 
 # Refreshes run at 9, 11, 1, 3 and 5. A load must finish 5 minutes before one and shows 15 minutes after it.
@@ -912,7 +862,7 @@ STORED_RULE = {**CLEAN_RULE, 'comment': None}
 @pytest.fixture
 def rules_db(app, monkeypatch):
     """Replace the PBI calls behind the special rules API, recording what ran. 'boss' is an editor."""
-    app.config['SPECIAL_RULES_EDITORS'] = ' Boss , outsider'
+    module_settings(app)['special_rules_editors'] = ' Boss , outsider'
     calls = []
 
     def fake(name, result):
@@ -972,13 +922,15 @@ def test_change_descriptions_name_only_what_changed():
 
 
 def test_default_editor_is_dli2():
-    result = run_python("from app.config import config; print(config['production'].SPECIAL_RULES_EDITORS)")
+    result = run_python(
+        "from app.config import config; print(*config['production'].UPLOAD_MODULES['wave_refresh']['special_rules_editors'])")
     assert result.stdout.split() == ['dli2'], result.stderr
 
 
 def test_editing_needs_both_the_list_and_wave_access(app, rules_db):
     users = {user.username: user for user in User.query.all()}
-    can_edit = {name: special_rules.can_edit_rules(user, app.config) for name, user in users.items()}
+    module = app.extensions['upload_modules'][WAVE]
+    can_edit = {name: module.can_edit_rules(user) for name, user in users.items()}
     # outsider is listed but has no Wave role.
     assert can_edit == {'uploader': False, 'boss': True, 'outsider': False, 'gone': False}
 
@@ -1014,7 +966,8 @@ def test_page_shows_comments_behind_an_icon_and_locks_the_initiative_when_editin
 
 def test_page_caps_both_tables_at_400px(client, rules_db):
     html = client.get(PAGE, environ_overrides=windows_user('uploader')).get_data(as_text=True)
-    assert '.table-scroll { max-height: 400px; overflow-y: auto; }' in html
+    css = open(os.path.join(ROOT, 'app', 'static', 'css', 'app.css'), encoding='utf-8').read()
+    assert '.table-scroll { max-height: 400px; overflow-y: auto; }' in css
     markup = html.split('const WAVE_STATUS_URL')[0]  # The year-end table, built by the script, also scrolls.
     assert markup.count('table-responsive table-scroll') == 2
 
@@ -1025,7 +978,7 @@ def test_non_editor_cannot_change_a_rule_and_is_logged(client, rules_db):
     assert post_rule(client, f'{RULES}/1005', token, FORM_RULE, username='uploader').status_code == 403
     assert post_rule(client, f'{RULES}/1005/delete', token, username='uploader').status_code == 403
     assert rules_db == []
-    denied = log_rows(wave_api.ACCESS_DENIED)
+    denied = log_rows(ACCESS_DENIED)
     assert len(denied) == 3 and all('special rules edit permission' in row.message for row in denied)
 
 
@@ -1033,7 +986,7 @@ def test_rule_change_needs_the_page_token(client, rules_db):
     csrf_token(client, 'boss')
     assert post_rule(client, RULES, 'wrong', FORM_RULE).status_code == 400
     assert rules_db == []
-    assert 'session token' in log_rows(wave_api.ACCESS_DENIED)[0].message
+    assert 'session token' in log_rows(ACCESS_DENIED)[0].message
 
 
 def test_editor_adds_a_rule_and_it_is_logged(client, rules_db):
@@ -1325,7 +1278,7 @@ def test_upload_without_year_end_initiatives_says_so_without_asking_pbi(client, 
 def test_year_end_lookup_failure_only_warns(client, pbi, monkeypatch):
     def unreachable(*args):
         raise pyodbc.Error('08001', '[08001] [SQL Server]Login timeout expired (SQLDriverConnect)')
-    monkeypatch.setattr(wave_api, 'loaded_initiatives', unreachable)
+    monkeypatch.setattr(wave, 'loaded_initiatives', unreachable)
     response = post_upload(client, 'refresh', csrf_token(client), content=export_bytes({101: datetime(2026, 12, 2)}))
     assert response.status_code == 200 and response.json['status'] == 'refreshed'
     assert response.json['year_end_initiatives'][0]['loaded'] is None
@@ -1334,7 +1287,7 @@ def test_year_end_lookup_failure_only_warns(client, pbi, monkeypatch):
 
 
 def test_broken_year_end_check_never_changes_a_finished_load(client, pbi, monkeypatch):
-    monkeypatch.setattr(wave_api, 'year_end_initiatives', lambda rows: 1 / 0)
+    monkeypatch.setattr(wave, 'year_end_initiatives', lambda rows: 1 / 0)
     response = post_upload(client, 'refresh', csrf_token(client))
     assert response.status_code == 200 and response.json['status'] == 'refreshed'
     assert 'year_end_initiatives' not in response.json

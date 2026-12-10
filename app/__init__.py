@@ -1,6 +1,7 @@
 """
 Flask application factory.
 """
+import copy
 import logging
 import os
 
@@ -40,6 +41,8 @@ def create_app(config_name='production'):
 
     from app.config import config
     app.config.from_object(config[config_name])
+    # Each app gets its own copy, so a change made in one (by a test, say) never reaches another.
+    app.config['UPLOAD_MODULES'] = copy.deepcopy(app.config['UPLOAD_MODULES'])
     app.config['ENVIRONMENT'] = config_name
     start_file_log(app)
     if not app.config['SECRET_KEY']:
@@ -48,10 +51,10 @@ def create_app(config_name='production'):
 
     db.init_app(app)
 
-    from app.api import wave_refresh_bp
+    from app.core.registry import install_modules
     from app.views import main_bp
-    app.register_blueprint(wave_refresh_bp, url_prefix='/api/wave-refresh')
     app.register_blueprint(main_bp)
+    install_modules(app)  # One blueprint per module in modules.yaml: its page, API and own routes.
 
     @app.errorhandler(404)
     def not_found(error):

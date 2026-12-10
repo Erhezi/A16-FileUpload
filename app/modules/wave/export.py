@@ -1,45 +1,32 @@
 """
-Wave weekly export refresh.
+Reads and checks the weekly Wave export. Nothing here touches a database.
 
-Ports the WaveL5 workflow (fileprocess.ipynb transformation and the
-refresh_wave.py runner) so users can load the weekly Wave export themselves:
-validate the workbook, replace the PBI staging table, run the existing merge
-procedure and read back the dashboard savings totals.
+Ports the WaveL5 workflow's transformation (fileprocess.ipynb): the L0-L5 stage filter,
+the stage mapping, the L0-L5 stage dates, the $M -> $ conversion, and the file's native
+creation date as the loaded stamp and the basis of every date check. The date rule is
+native_created_at in fileprocess.ipynb; keep the two matched.
 
-The transformation uses openpyxl rather than pandas so the IIS deployment
-needs no new dependencies. Business rules must stay in lockstep with
-fileprocess.ipynb: L0-L5 stage filter, stage mapping, the L0-L5 stage
-dates, the $M -> $ conversion and the file's native creation date as the
-loaded stamp and the basis of every date check.
-
-The Savings Tracker and the A16 File Upload app each carry this module. Keep
-the two copies identical until one of them is retired.
+The workbook is read with openpyxl rather than pandas to keep the server install small.
 """
-import hashlib
 import io
 import math
-import os
 import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
-from contextlib import closing
-from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta, timezone
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 
 import openpyxl
-import pyodbc
 from dateutil import parser as date_parser
 from openpyxl.utils.datetime import from_excel
-from werkzeug.utils import secure_filename
 
+from app.core.module import ParsedUpload, UploadError
 from app.utils.timezone import now_eastern
 
 
 REQUIRED_SHEET_NAME = 'initiative'
 DEFAULT_MAX_EXPORT_AGE_DAYS = 10
-QUERY_TIMEOUT_SECONDS = 60
-APPLOCK_RESOURCE = 'WaveL5.refresh'  # Shared with refresh_wave.py so the two never merge concurrently.
 
 # Export column -> staging column, in insert order (notebook COLMAP_FINAL_TO_DB).
 SOURCE_TO_STAGING = [
@@ -88,52 +75,16 @@ MONEY_MULTIPLIER = Decimal(1000000)  # Wave exports benefits in millions.
 MONEY_SCALE = Decimal('0.0001')      # SQL Server money precision.
 INT32_RANGE = (-2147483648, 2147483647)
 
-_STAGING_TABLE = '[SCSSaving].[Initiatives_stg]'
-_INSERT_SQL = 'INSERT INTO {} ({}) VALUES ({})'.format(
-    _STAGING_TABLE,
-    ', '.join(f'[{column}]' for column in STAGING_COLUMNS),
-    ', '.join('?' for _ in STAGING_COLUMNS),
-)
-_STAGING_COLUMNS_SQL = """
-SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
-WHERE TABLE_SCHEMA = 'SCSSaving' AND TABLE_NAME = 'Initiatives_stg'
-"""
-_STAGING_SNAPSHOT_SQL = f'SELECT MAX([loaded stamp]), COUNT_BIG(*) FROM {_STAGING_TABLE}'
-_SAVINGS_SQL = """
-SELECT [Savings Channel], SUM([Total Savings])
-FROM [SCSSaving].[vw_MainSavings]
-WHERE [Supplemental Staffing Filter] = 'Include'
-  AND [Saving Realization Year] = ?
-GROUP BY [Savings Channel]
-ORDER BY [Savings Channel]
-"""
-_APPLOCK_SQL = f"""
-DECLARE @result int;
-EXEC @result = sys.sp_getapplock @Resource = N'{APPLOCK_RESOURCE}',
-     @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 0;
-SELECT @result;
-"""
+
+class WaveRefreshError(UploadError):
+    """A Wave upload cannot safely proceed. The message is shown to the user."""
 
 
-class WaveRefreshError(RuntimeError):
-    """A refresh cannot safely proceed. The message is shown to the user."""
-
-    def __init__(self, message, details=None, status_code=400):
-        super().__init__(message)
-        self.details = list(details or [])
-        self.status_code = status_code
-
-
-@dataclass
-class WaveExport:
-    """A validated weekly export, transformed to staging rows."""
-    file_name: str
-    content: bytes
-    sha256: str
+@dataclass(kw_only=True)
+class WaveExport(ParsedUpload):
+    """A validated weekly export, transformed to rows in STAGING_COLUMNS order (no loaded stamp)."""
     created_at: datetime  # Native creation time, Eastern. See native_created_at.
-    rows: list
     stage_counts: dict
-    warnings: list = field(default_factory=list)
 
     @property
     def workbook_date(self):
@@ -145,19 +96,11 @@ class WaveExport:
 
     def summary(self):
         return {
-            'file_name': self.file_name,
-            'sha256': self.sha256,
+            **super().summary(),
             'created_at': self.created_at.isoformat(),
             'workbook_date': _iso(self.workbook_date),
-            'rows': len(self.rows),
             'stage_counts': self.stage_counts,
-            'warnings': self.warnings,
         }
-
-
-def can_refresh_wave(user):
-    """Wave refresh is offered to the same roles that can create initiatives."""
-    return bool(user and user.is_active and user.has_permission('create'))
 
 
 # ---------------------------------------------------------------------------
@@ -166,8 +109,6 @@ def can_refresh_wave(user):
 
 def parse_export(file_name, content, today=None, max_age_days=DEFAULT_MAX_EXPORT_AGE_DAYS):
     """Validate and transform an uploaded export, raising WaveRefreshError with the reason."""
-    if not (file_name or '').lower().endswith('.xlsx'):
-        raise WaveRefreshError('Upload the Wave export as an .xlsx workbook.')
     today = today or now_eastern().date()
 
     try:
@@ -197,7 +138,6 @@ def parse_export(file_name, content, today=None, max_age_days=DEFAULT_MAX_EXPORT
     return WaveExport(
         file_name=file_name,
         content=content,
-        sha256=hashlib.sha256(content).hexdigest(),
         created_at=created_at,
         rows=rows,
         stage_counts={stage: stage_counts[stage] for stage in ordered_stages if stage_counts[stage]},
@@ -436,252 +376,3 @@ def _preview(values, limit=8):
 
 def _iso(value):
     return value.isoformat() if value else None
-
-
-# ---------------------------------------------------------------------------
-# Archive
-# ---------------------------------------------------------------------------
-
-def archive_export(folder, export, timestamp):
-    """Keep the exact bytes as <upload time>_created_<native creation time>_<name>, both Eastern."""
-    os.makedirs(folder, exist_ok=True)
-    safe_name = secure_filename(export.file_name) or 'wave_export.xlsx'
-    path = os.path.join(folder, f'{timestamp:%Y%m%d_%H%M%S_%f}_created_{export.created_at:%Y%m%d_%H%M%S}_{safe_name}')
-    with open(path, 'xb') as handle:
-        handle.write(export.content)
-    with open(path, 'rb') as handle:
-        if hashlib.sha256(handle.read()).hexdigest() != export.sha256:
-            raise OSError('Archived copy does not match the upload.')
-    return path
-
-
-# ---------------------------------------------------------------------------
-# Power BI refresh schedule
-# ---------------------------------------------------------------------------
-
-@dataclass(frozen=True)
-class PowerBiSchedule:
-    """
-    Scheduled Power BI dataset refreshes (Eastern), used to estimate when a load shows.
-
-    Refreshes run every `interval` from `first_refresh` to `last_refresh` each day.
-    A load must finish `lead` before a refresh to be picked up by it, and the
-    report shows the new numbers `publish_delay` after that refresh starts.
-    """
-    first_refresh: time
-    last_refresh: time
-    interval: timedelta
-    publish_delay: timedelta
-    lead: timedelta
-
-    @classmethod
-    def from_config(cls, config):
-        schedule = cls(
-            first_refresh=_clock(config.get('WAVE_PBI_FIRST_REFRESH', '09:00')),
-            last_refresh=_clock(config.get('WAVE_PBI_LAST_REFRESH', '17:00')),
-            interval=timedelta(minutes=int(config.get('WAVE_PBI_REFRESH_INTERVAL_MINUTES', 120))),
-            publish_delay=timedelta(minutes=int(config.get('WAVE_PBI_PUBLISH_MINUTES', 15))),
-            lead=timedelta(minutes=int(config.get('WAVE_PBI_LEAD_MINUTES', 15))),
-        )
-        if (schedule.interval <= timedelta(0) or schedule.first_refresh > schedule.last_refresh
-                or schedule.publish_delay < timedelta(0) or schedule.lead < timedelta(0)):
-            raise ValueError('Invalid WAVE_PBI_* refresh schedule settings.')
-        return schedule
-
-    def estimate(self, finished_at):
-        """Return the refresh that picks up a load finished at `finished_at`, and when it shows."""
-        eastern = now_eastern().tzinfo
-        if finished_at.tzinfo is None:  # Stored event times are naive Eastern.
-            finished_at = finished_at.replace(tzinfo=eastern)
-        finished_at = finished_at.astimezone(eastern)
-
-        earliest = finished_at + self.lead
-        day = earliest.date()
-        while True:
-            first = datetime.combine(day, self.first_refresh, tzinfo=eastern)
-            last = datetime.combine(day, self.last_refresh, tzinfo=eastern)
-            if earliest <= last:
-                steps = max(0, -((first - earliest) // self.interval))  # ceiling division
-                refresh_at = first + steps * self.interval
-                if refresh_at <= last:
-                    break
-            day += timedelta(days=1)
-
-        return {
-            'finished_at': finished_at.isoformat(),
-            'refresh_at': refresh_at.isoformat(),
-            'visible_at': (refresh_at + self.publish_delay).isoformat(),
-        }
-
-    def describe(self):
-        every = 'hour' if self.interval == timedelta(hours=1) else _span(self.interval)
-        return (
-            f'Power BI refreshes every {every} from {_clock_text(self.first_refresh)} '
-            f'to {_clock_text(self.last_refresh)} ET and takes about {_span(self.publish_delay)} to publish. '
-            f'A load must finish {_span(self.lead)} before a refresh to be included.'
-        )
-
-
-def _clock(value):
-    try:
-        return datetime.strptime(str(value).strip(), '%H:%M').time()
-    except ValueError as exc:
-        raise ValueError(f'Power BI refresh times must be 24-hour HH:MM, got {value!r}.') from exc
-
-
-def _clock_text(value):
-    return value.strftime('%I:%M %p').lstrip('0')
-
-
-def _span(delta):
-    minutes = int(delta.total_seconds() // 60)
-    if minutes and minutes % 60 == 0:
-        hours = minutes // 60
-        return f'{hours} hour' if hours == 1 else f'{hours} hours'
-    return f'{minutes} minutes'
-
-
-# ---------------------------------------------------------------------------
-# PBI database
-# ---------------------------------------------------------------------------
-
-def target_label(config):
-    return f"{config.get('WAVE_DB_NAME')} on {config.get('WAVE_DB_SERVER')}"
-
-
-def _connection_string(config):
-    driver = config.get('WAVE_DB_DRIVER') or config.get('DB_DRIVER') or 'ODBC Driver 17 for SQL Server'
-    server = config.get('WAVE_DB_SERVER')
-    database = config.get('WAVE_DB_NAME')
-    trusted = str(config.get('WAVE_DB_TRUSTED_CONNECTION') or 'yes').lower()
-    if trusted == 'yes':
-        return 'Driver={{{}}};Server={};Database={};Trusted_Connection=yes;'.format(driver, server, database)
-    return 'Driver={{{}}};Server={};Database={};UID={};PWD={};'.format(
-        driver, server, database, config.get('WAVE_DB_USER') or '', config.get('WAVE_DB_PASSWORD') or '',
-    )
-
-
-def connect(config):
-    """Open an autocommit connection; refreshes manage their own explicit transaction."""
-    connection = pyodbc.connect(
-        _connection_string(config),
-        timeout=int(config.get('WAVE_DB_TIMEOUT', 8) or 8),
-        autocommit=True,
-    )
-    connection.timeout = QUERY_TIMEOUT_SECONDS
-    return connection
-
-
-def read_savings(cursor, year):
-    """Dashboard savings by channel for one realization year (vw_MainSavings)."""
-    return [
-        {'channel': str(channel), 'total_savings': Decimal(total or 0)}
-        for channel, total in cursor.execute(_SAVINGS_SQL, year).fetchall()
-        if channel is not None
-    ]
-
-
-def _staging_snapshot(cursor):
-    stamp, count = cursor.execute(_STAGING_SNAPSHOT_SQL).fetchone()
-    return (stamp.date() if isinstance(stamp, datetime) else stamp), int(count or 0)
-
-
-def current_totals(config, year):
-    """Read-only: current dashboard totals and the last staging load."""
-    with closing(connect(config)) as connection:
-        cursor = connection.cursor()
-        savings = read_savings(cursor, year)
-        stamp, rows = _staging_snapshot(cursor)
-    return {
-        'realization_year': year,
-        'savings': serialize_savings(savings),
-        'staging_date': _iso(stamp),
-        'staging_rows': rows,
-        'queried_at': now_eastern().isoformat(),
-    }
-
-
-def compare_with_database(config, export):
-    """Read-only preview: apply the date guard and report the current load."""
-    with closing(connect(config)) as connection:
-        stamp, rows = _staging_snapshot(connection.cursor())
-    check_not_older(export, stamp)
-    return {'previous_staging_date': _iso(stamp), 'previous_staging_rows': rows}
-
-
-def apply_refresh(config, export, year):
-    """
-    Replace staging, run the merge and read totals in one transaction.
-
-    Any failure (including an empty savings result) rolls everything back.
-    Staging is cleared with DELETE rather than TRUNCATE so the service
-    account needs no ALTER permission on the table.
-    """
-    with closing(connect(config)) as connection:
-        cursor = connection.cursor()
-        try:
-            cursor.execute('SET NOCOUNT ON; SET XACT_ABORT ON; SET LOCK_TIMEOUT 30000; BEGIN TRANSACTION;')
-            lock_result = cursor.execute(_APPLOCK_SQL).fetchval()
-            if lock_result is None or lock_result < 0:
-                raise WaveRefreshError('Another Wave refresh is running. Try again in a minute.', status_code=409)
-
-            previous_stamp, previous_rows = _staging_snapshot(cursor)
-            check_not_older(export, previous_stamp)
-            existing_columns = {row[0] for row in cursor.execute(_STAGING_COLUMNS_SQL).fetchall()}
-            if existing_columns != set(STAGING_COLUMNS):
-                raise WaveRefreshError(
-                    'The PBI staging table no longer matches this upload. Contact the procurement data team.',
-                    status_code=500,
-                )
-
-            before = read_savings(cursor, year)
-            cursor.execute(f'DELETE FROM {_STAGING_TABLE};')
-            cursor.executemany(_INSERT_SQL, export.staging_rows())
-            loaded = cursor.execute(f'SELECT COUNT_BIG(*) FROM {_STAGING_TABLE}').fetchval()
-            if loaded != len(export.rows):
-                raise WaveRefreshError('Staging row count did not match the export. Nothing was changed.', status_code=500)
-
-            cursor.execute('EXEC [SCSSaving].[sp_MergeInitiativesFromStage];')
-            while cursor.nextset():
-                pass
-
-            after = read_savings(cursor, year)
-            if not after:
-                raise WaveRefreshError(
-                    f'The merge left no included savings for {year}. Nothing was changed.',
-                    status_code=500,
-                )
-            cursor.execute('COMMIT TRANSACTION;')
-        except BaseException:
-            try:
-                cursor.execute('IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;')
-            except pyodbc.Error:
-                pass  # The connection is closed below, which also rolls back.
-            raise
-
-    return {
-        'previous_staging_date': _iso(previous_stamp),
-        'previous_staging_rows': previous_rows,
-        'savings': compare_savings(before, after),
-        'queried_at': now_eastern().isoformat(),
-    }
-
-
-def serialize_savings(savings):
-    return [{'channel': row['channel'], 'total_savings': str(row['total_savings'])} for row in savings]
-
-
-def compare_savings(before, after):
-    """Per-channel before/after/change, including channels present on only one side."""
-    before_map = {row['channel']: row['total_savings'] for row in before}
-    after_map = {row['channel']: row['total_savings'] for row in after}
-    channels = sorted(set(before_map) | set(after_map))
-    return [
-        {
-            'channel': channel,
-            'before': str(before_map.get(channel, Decimal(0))),
-            'after': str(after_map.get(channel, Decimal(0))),
-            'change': str(after_map.get(channel, Decimal(0)) - before_map.get(channel, Decimal(0))),
-        }
-        for channel in channels
-    ]

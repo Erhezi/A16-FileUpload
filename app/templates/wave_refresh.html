@@ -1,18 +1,11 @@
 {% extends "base.html" %}
 
-{% block title %}Wave File Refresh - File Upload{% endblock %}
+{% block title %}{{ module.title }} - File Upload{% endblock %}
 
 {% block extra_css %}
 <style>
-    /* Filter bar, stats cards and status badges match the Savings Tracker dashboard. */
-    .filter-section {
-        background-color: #FFFFFF;
-        padding: 1rem 1.25rem;
-        border-radius: 6px;
-        border: 1px solid #DDE3EA;
-        margin-bottom: 1.25rem;
-    }
-
+    /* Upload form, badges, result facts and scrolling tables are shared, in app.css. */
+    /* Stats cards match the Savings Tracker dashboard. */
     .stats-card {
         border-top: 3px solid #112B46;
         transition: box-shadow 0.2s, transform 0.2s;
@@ -60,64 +53,13 @@
         margin-top: 0.45rem !important;
     }
 
-    .status-badge {
-        padding: 0.22rem 0.75rem;
-        border-radius: 3px;
-        font-size: 0.7rem;
-        font-weight: 700;
-        letter-spacing: 0.05em;
-        text-transform: uppercase;
-        display: inline-block;
-    }
-
-    .status-submitted {
-        background-color: #EFF5FC;
-        color: #004D80;
-    }
-
-    .status-approved {
-        background-color: #F0FBF5;
-        color: #0E4D2D;
-    }
-
-    .status-rejected {
-        background-color: #FDF3F2;
-        color: #7B2218;
-    }
-
     /* ── Wave page ── */
-    #uploadResult:not(:empty) { margin-top: 1rem; }
     .totals-reload { color: var(--monte-blue); font-size: inherit; }
     .totals-reload:hover { color: var(--monte-navy); }
-    .alert ul { margin: .4rem 0 0; padding-left: 1.1rem; }
-    .result-facts {
-        display: grid;
-        grid-template-columns: max-content 1fr;
-        gap: .35rem 1rem;
-        margin: 0;
-        font-size: .85rem;
-    }
-    .result-facts dt { color: var(--text-muted); font-weight: 600; }
-    .result-facts dd { margin: 0; word-break: break-word; }
-    .result-facts .status-badge { margin: 0 .3rem .3rem 0; }
     .change-up { color: var(--success-color); font-weight: 600; }
     .change-down { color: var(--danger-color); font-weight: 600; }
-    .history-file { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-    /* ── Refresh history and special rules, side by side ── */
-    .split-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: .5rem;
-        min-height: 50px;
-        padding-top: .5rem;
-        padding-bottom: .5rem;
-    }
-    .split-header .btn { padding: .2rem .7rem; font-size: .8rem; }
-    /* Both tables stop at 400px and scroll, keeping their header row in view. */
-    .table-scroll { max-height: 400px; overflow-y: auto; }
-    .table-scroll thead th { position: sticky; top: 0; z-index: 2; }
+    /* ── Special rules, beside the refresh history ── */
     .rule-name {
         max-width: 220px;
         overflow: hidden;
@@ -152,7 +94,7 @@
     <!-- Page Header -->
     <div class="row mb-4">
         <div class="col-12">
-            <h2><i class="fas fa-upload"></i> Wave File Refresh</h2>
+            <h2><i class="fas fa-upload"></i> {{ module.title }}</h2>
             <p class="text-muted">Upload the weekly Wave export to refresh the operating savings behind the SCS Savings dashboard.
                The file is checked first; if anything looks wrong, nothing is loaded.</p>
         </div>
@@ -213,9 +155,9 @@
     <div class="alert alert-info d-flex flex-wrap align-items-center justify-content-between gap-3">
         <div>
             <i class="fas fa-clock me-1"></i><span id="pbiEta">New loads appear in Power BI after its next scheduled refresh.</span>
-            <div class="small mt-1">{{ pbi_schedule_text }}</div>
+            <div class="small mt-1">{{ power_bi.schedule_text }}</div>
         </div>
-        <a class="btn btn-sm btn-outline-primary" href="{{ pbi_report_url }}" target="_blank" rel="noopener">
+        <a class="btn btn-sm btn-outline-primary" href="{{ power_bi.report_url }}" target="_blank" rel="noopener">
             <i class="fas fa-arrow-up-right-from-square me-1"></i>Open Power BI Dashboard
         </a>
     </div>
@@ -390,11 +332,11 @@
 
 {% block extra_js %}
 <script>
-    const WAVE_STATUS_URL = "{{ url_for('wave_refresh.refresh_status') }}";
-    const WAVE_UPLOAD_URL = "{{ url_for('wave_refresh.upload_export') }}";
+    const WAVE_STATUS_URL = "{{ urls.status }}";
+    const WAVE_UPLOAD_URL = "{{ urls.upload }}";
     const WAVE_CSRF_TOKEN = "{{ csrf_token }}";
     const WAVE_REFRESH_ENABLED = {{ refresh_enabled|tojson }};
-    const RULES_URL = "{{ url_for('wave_refresh.list_special_rules') }}";
+    const RULES_URL = "{{ rules_url }}";
     const RULES_CAN_EDIT = {{ can_edit_rules|tojson }};
     const RULE_CODES = {{ rule_codes|tojson }};
     const RULES_COLUMNS = RULES_CAN_EDIT ? 6 : 5;

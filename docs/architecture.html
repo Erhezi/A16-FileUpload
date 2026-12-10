@@ -44,7 +44,9 @@
 <p class="subtitle">How the app is built and why. Current as of 12/03/2026. The README has the step-by-step setup and the full list of settings.</p>
 
 <h2>What it does</h2>
-<p>Procurement users upload the weekly Wave export on one page, the <strong>Wave File</strong> page. The app checks the
+<p>Procurement users upload files that refresh database tables. Each kind of upload is a <strong>module</strong>, set up
+in <code>modules.yaml</code> and sharing one upload flow (see <a href="#modules">Upload modules</a>). The first module is
+the <strong>Wave File Refresh</strong>: users upload the weekly Wave export on the Wave File page. The app checks the
 file and saves an exact copy to the shared drive. It then loads the file into the <code>PBI</code> tables behind the SCS Savings
 Power BI dashboard and shows the savings totals before and after. The same page lists recent loads, the special rules in
 <code>PBI.SCSSaving.SpecialRules</code>, and any initiative in the file with a December 2026 SL5 Date.</p>
@@ -96,21 +98,21 @@ outside SQL Server and the shared drive.</p>
   <text class="s" x="405" y="101" text-anchor="middle">PrefixMiddleware: /fileupload</text>
 
   <rect class="box" x="288" y="124" width="234" height="50" rx="6"/>
-  <text class="t" x="405" y="145" text-anchor="middle">login_required</text>
-  <text class="s" x="405" y="163" text-anchor="middle">Windows login → InternalUpload.Users</text>
+  <text class="t" x="405" y="145" text-anchor="middle">module_required</text>
+  <text class="s" x="405" y="163" text-anchor="middle">Windows login → a role in the module</text>
 
   <rect class="box" x="288" y="186" width="234" height="50" rx="6"/>
-  <text class="t" x="405" y="207" text-anchor="middle">main_bp: the page</text>
-  <text class="s" x="405" y="225" text-anchor="middle">/wave-refresh</text>
+  <text class="t" x="405" y="207" text-anchor="middle">a blueprint per module</text>
+  <text class="s" x="405" y="225" text-anchor="middle">/wave-refresh · /api/wave-refresh/…</text>
 
   <rect class="box" x="288" y="248" width="234" height="50" rx="6"/>
-  <text class="t" x="405" y="269" text-anchor="middle">wave_refresh_bp: JSON API</text>
-  <text class="s" x="405" y="287" text-anchor="middle">/api/wave-refresh/…</text>
+  <text class="t" x="405" y="269" text-anchor="middle">app/core: the upload flow</text>
+  <text class="s" x="405" y="287" text-anchor="middle">check · archive · load · log</text>
 
   <rect class="box" x="288" y="310" width="234" height="68" rx="6"/>
-  <text class="t" x="405" y="331" text-anchor="middle">app/utils</text>
-  <text class="s" x="405" y="349" text-anchor="middle">wave_refresh.py (shared with tracker)</text>
-  <text class="s" x="405" y="366" text-anchor="middle">special_rules · activity · etl_health</text>
+  <text class="t" x="405" y="331" text-anchor="middle">app/modules/wave</text>
+  <text class="s" x="405" y="349" text-anchor="middle">export · database · special_rules</text>
+  <text class="s" x="405" y="366" text-anchor="middle">app/utils: activity · etl_health</text>
 
   <rect class="box" x="288" y="390" width="234" height="68" rx="6"/>
   <text class="t" x="405" y="411" text-anchor="middle">templates + static</text>
@@ -121,7 +123,7 @@ outside SQL Server and the shared drive.</p>
   <rect class="box" x="620" y="20" width="280" height="96" rx="8"/>
   <text class="t" x="760" y="46" text-anchor="middle">SCSFileIngestor</text>
   <text class="s" x="760" y="66" text-anchor="middle">schema InternalUpload</text>
-  <text class="s" x="760" y="84" text-anchor="middle">Users · UserRoles</text>
+  <text class="s" x="760" y="84" text-anchor="middle">Users · UserRoles · UserRoleAssignments</text>
   <text class="s" x="760" y="102" text-anchor="middle">UserActivityLog · ETLHealth</text>
 
   <rect class="box" x="620" y="140" width="280" height="80" rx="8"/>
@@ -160,7 +162,7 @@ outside SQL Server and the shared drive.</p>
   <li>The browser opens <code>http://ynbbstvwp03:8070/fileupload/</code>. Port 8070 belongs to the IIS site binding, not to the app.</li>
   <li>IIS signs the user in with Windows Authentication and passes the login in <code>REMOTE_USER</code>.</li>
   <li>wfastcgi loads <code>run.app</code>, as <code>web.config</code> says. <code>PrefixMiddleware</code> strips <code>/fileupload</code> from the path and redirects anything outside it.</li>
-  <li><code>login_required</code> looks the login up in <code>InternalUpload.Users</code>. The person also needs a role in the <code>wave_refresh</code> module. Anyone else gets the Request Access page, and the attempt is logged as <code>ACCESS_DENIED</code>.</li>
+  <li><code>module_required</code> looks the login up in <code>InternalUpload.Users</code>. The person also needs a role in the module the page belongs to (<code>UserRoleAssignments</code>). Anyone else gets the Request Access page, and the attempt is logged as <code>ACCESS_DENIED</code>. <code>/</code> takes someone with one module straight to it and lists the modules for someone with several.</li>
   <li>The page is rendered on the server. Its JavaScript then calls the JSON API for totals, history and rules, and for uploads.</li>
 </ol>
 
@@ -170,29 +172,28 @@ outside SQL Server and the shared drive.</p>
   <tr><td><code>run.py</code></td><td>WSGI entry point (<code>run.app</code>) and the URL prefix middleware. <code>python run.py</code> starts a local server on 127.0.0.1:5016.</td></tr>
   <tr><td><code>web.config</code></td><td>Tells IIS to send every request to wfastcgi. Sets the environment to production and the prefix to <code>/fileupload</code>, and allows uploads up to 50 MB.</td></tr>
   <tr><td><code>app/__init__.py</code></td><td><code>create_app</code>: loads settings, starts the file log, connects SQLAlchemy, registers the blueprints and the error handlers.</td></tr>
-  <tr><td><code>app/config.py</code></td><td>Every setting, each read from <code>FILEUPLOAD_&lt;name&gt;</code>. Separate classes for production, development and tests.</td></tr>
-  <tr><td><code>app/views.py</code></td><td>The page (<code>/wave-refresh</code>). <code>/</code> redirects to it.</td></tr>
-  <tr><td><code>app/api/wave_refresh.py</code></td><td><code>/status</code> and <code>/upload</code>, plus the December SL5 check after each upload.</td></tr>
-  <tr><td><code>app/api/special_rules.py</code></td><td>List, add, change and delete special rules, with the editor check.</td></tr>
-  <tr><td><code>app/utils/wave_refresh.py</code></td><td>Reads and checks the workbook, archives it, loads and merges it in PBI, reads totals, and estimates when Power BI shows the load. The Savings Tracker has an identical copy.</td></tr>
-  <tr><td><code>app/utils/special_rules.py</code></td><td>Rule checks and SQL, and the year-end rule's window and rule.</td></tr>
-  <tr><td><code>app/utils/decorators.py</code></td><td>Sign-in and the access check.</td></tr>
-  <tr><td><code>app/utils/activity.py</code>, <code>etl_health.py</code></td><td>Write the activity log and the run history.</td></tr>
+  <tr><td><code>modules.yaml</code></td><td>One block per upload module: its class, URL, file types, archive folder, target tables, ETL health names and Power BI schedule.</td></tr>
+  <tr><td><code>app/config.py</code></td><td>Every setting, each read from <code>FILEUPLOAD_&lt;name&gt;</code>, and the loader for <code>modules.yaml</code>. Separate classes for production, development and tests.</td></tr>
+  <tr><td><code>app/views.py</code></td><td>The home page (<code>/</code>).</td></tr>
+  <tr><td><code>app/core/</code></td><td>The upload framework: <code>UploadModule</code> (<code>module.py</code>), the shared flow (<code>pipeline.py</code>), the page, <code>/status</code> and <code>/upload</code> every module gets (<code>routes.py</code>), and helpers for target connections, the archive copy, the Power BI estimate and the session token.</td></tr>
+  <tr><td><code>app/modules/wave/</code></td><td>The Wave module: workbook checks (<code>export.py</code>), the PBI load and totals (<code>database.py</code>), special rules and the year-end rule (<code>special_rules.py</code>, <code>routes.py</code>).</td></tr>
+  <tr><td><code>app/utils/decorators.py</code></td><td>Sign-in and the per-module access check.</td></tr>
+  <tr><td><code>app/utils/activity.py</code>, <code>etl_health.py</code></td><td>Write the activity log and the run history, for any module.</td></tr>
   <tr><td><code>app/utils/log_file.py</code></td><td>A log file several IIS processes can append to without losing lines.</td></tr>
-  <tr><td><code>app/models/</code></td><td>SQLAlchemy models for <code>Users</code>, <code>UserRoles</code>, <code>UserActivityLog</code> and <code>ETLHealth</code>.</td></tr>
-  <tr><td><code>app/templates/</code>, <code>app/static/</code></td><td><code>wave_refresh.html</code> holds the page and its JavaScript. Also <code>base.html</code>, <code>access_denied.html</code> and <code>app.css</code>.</td></tr>
+  <tr><td><code>app/models/</code></td><td>SQLAlchemy models for <code>Users</code>, <code>UserRoles</code>, <code>UserRoleAssignments</code>, <code>UserActivityLog</code> and <code>ETLHealth</code>.</td></tr>
+  <tr><td><code>app/templates/</code>, <code>app/static/</code></td><td><code>wave_refresh.html</code> holds the Wave page and its JavaScript; <code>upload.html</code> is a page any module can use. Also <code>base.html</code>, <code>home.html</code>, <code>access_denied.html</code> and <code>app.css</code>.</td></tr>
   <tr><td><code>migration/</code></td><td>SQL that creates the InternalUpload tables and adds the SpecialRules <code>Comment</code> column.</td></tr>
   <tr><td><code>set_server_path.py</code></td><td>Writes the server's real folder into <code>web.config</code>'s <code>scriptProcessor</code>.</td></tr>
-  <tr><td><code>tests/test_app.py</code></td><td>The pytest suite (149 tests).</td></tr>
+  <tr><td><code>tests/</code></td><td>The pytest suite (183 tests): <code>test_app.py</code> for the app and Wave, <code>test_modules.py</code> for <code>modules.yaml</code> and a second module.</td></tr>
 </table>
 
 <h2>Endpoints</h2>
-<p>All paths sit under <code>/fileupload</code>. Everything needs a <code>wave_refresh</code> role.</p>
+<p>All paths sit under <code>/fileupload</code>. Every module gets the first three, at its own <code>url</code>; the special rules routes are Wave's own. Everything here needs a <code>wave_refresh</code> role.</p>
 <table>
   <tr><th>Method and path</th><th>What it does</th><th>Who</th></tr>
   <tr><td><code>GET /wave-refresh</code></td><td>The page</td><td>Everyone with access</td></tr>
   <tr><td><code>GET /api/wave-refresh/status</code></td><td>Current totals, the last 10 loads, and when Power BI will show a load</td><td>Everyone with access</td></tr>
-  <tr><td><code>POST /api/wave-refresh/upload</code></td><td><code>mode=validate</code> checks the file. <code>mode=refresh</code> also loads it.</td><td>Everyone with access. Loading needs <code>WAVE_REFRESH_ENABLED</code> on.</td></tr>
+  <tr><td><code>POST /api/wave-refresh/upload</code></td><td><code>mode=validate</code> checks the file. <code>mode=refresh</code> also loads it.</td><td>Everyone with access. Loading needs the module's <code>refresh_enabled</code> on.</td></tr>
   <tr><td><code>GET /api/wave-refresh/special-rules</code></td><td>The special rules</td><td>Everyone with access</td></tr>
   <tr><td><code>POST /api/wave-refresh/special-rules</code></td><td>Add a rule</td><td>Editors only</td></tr>
   <tr><td><code>POST /api/wave-refresh/special-rules/&lt;id&gt;</code></td><td>Change a rule (not its Initiative ID)</td><td>Editors only</td></tr>
@@ -230,6 +231,19 @@ outside SQL Server and the shared drive.</p>
 </ul>
 <p>Money is converted from Wave's millions to dollars.</p>
 
+<h2 id="modules">Upload modules</h2>
+<p>Every module runs the same flow, in <code>app/core/pipeline.py</code>. The steps a module writes itself are marked.</p>
+<ol>
+  <li>Sign-in and a role in the module, then the session token.</li>
+  <li>The file's extension must be in the module's <code>accept</code> list.</li>
+  <li><strong>Module:</strong> <code>parse()</code> reads and checks the file without touching a database.</li>
+  <li>Check File Only: <strong>module (optional):</strong> <code>compare()</code> looks at the target, read-only.</li>
+  <li>Upload &amp; Refresh: the exact bytes go to <code>archive_path</code> and are read back; then <strong>module:</strong> <code>load()</code> writes the target in one transaction.</li>
+  <li>The activity log, and ETL health for a load.</li>
+  <li><strong>Module (optional):</strong> <code>after_upload()</code>, follow-up checks that can only add warnings.</li>
+</ol>
+<p>To add one: write a subclass of <code>UploadModule</code> in <code>app/modules/&lt;name&gt;/</code>, add its block to <code>modules.yaml</code> (start with <code>template: upload.html</code>), and add its roles to <code>InternalUpload.UserRoles</code>. The README's "Adding an upload module" has the steps.</p>
+
 <h2>Design decisions</h2>
 <div class="callout"><strong>PBI is production and has no test copy.</strong> Every load changes the live dashboard. Most of the choices below follow from that.</div>
 <dl>
@@ -248,8 +262,8 @@ outside SQL Server and the shared drive.</p>
   <dt>Two ways to reach the database</dt>
   <dd>SQLAlchemy models cover the app's own tables. PBI is reached with plain pyodbc, so the code controls the transaction, the lock and the merge procedure directly.</dd>
 
-  <dt>One Wave module in two apps</dt>
-  <dd><code>app/utils/wave_refresh.py</code> is byte-for-byte the same file as the Savings Tracker's copy, so the load rules can't drift apart. Keep it that way until one app is retired: change both copies together and compare them.</dd>
+  <dt>Modules share one flow</dt>
+  <dd>Sign-in, the session token, the archive copy, the activity log and ETL health are written once, in <code>app/core</code>. A module supplies only how to read and load its file, plus any extras of its own. Its settings, including every table name, are in <code>modules.yaml</code> and are checked when the app starts, so a bad setting stops the app rather than an upload. The Wave code began as a copy of the Savings Tracker's and is now this app's own.</dd>
 
   <dt>Loading is off when running locally</dt>
   <dd>The development settings still point at the production PBI, so <strong>Upload &amp; Refresh</strong> is off there unless <code>.env</code> turns it on. The tests use an in-memory SQLite database and fake every PBI call.</dd>
@@ -259,7 +273,8 @@ outside SQL Server and the shared drive.</p>
     <ul>
       <li>Only Windows Authentication identifies a user. The <code>X-Remote-User</code> header is ignored, because any client can send it.</li>
       <li>Only people listed in <code>InternalUpload.Users</code> get in, and nobody is added on first visit.</li>
-      <li>Only the logins in <code>FILEUPLOAD_SPECIAL_RULES_EDITORS</code> (default <code>dli2</code>) may change special rules.</li>
+      <li>Each module is open only to people with a role in it.</li>
+      <li>Only the logins in Wave's <code>special_rules_editors</code> (default <code>dli2</code>) may change special rules.</li>
     </ul>
   </dd>
 
@@ -290,7 +305,7 @@ outside SQL Server and the shared drive.</p>
   <dd>IIS can run several copies of the app. The log file is opened in a true-append mode so their lines don't overwrite each other. It doesn't rotate, because Windows can't rename a file that another process has open.</dd>
 
   <dt>Few dependencies</dt>
-  <dd>The workbook is read with openpyxl, not pandas, to keep the server install small. Package versions match the Savings Tracker.</dd>
+  <dd>The workbook is read with openpyxl, not pandas, to keep the server install small. PyYAML reads <code>modules.yaml</code>.</dd>
 
   <dt>Special rules are checked before saving</dt>
   <dd>
@@ -309,7 +324,8 @@ outside SQL Server and the shared drive.</p>
   <tr><td>Server port 8070</td><td>The IIS site's <strong>binding</strong>, not the app's code or <code>web.config</code>. Under IIS the app never opens a port itself: IIS listens and hands each request to wfastcgi. To change it: IIS Manager → Sites → the File Upload site → <em>Bindings…</em> → edit the http binding's port. Then allow the new port through the server firewall.</td></tr>
   <tr><td>Local port 5016</td><td><code>FILEUPLOAD_PORT</code> in <code>.env</code>, read by <code>run.py</code>. Used only by <code>python run.py</code>.</td></tr>
   <tr><td>URL prefix <code>/fileupload</code></td><td><code>FILEUPLOAD_URL_PREFIX</code>, set in <code>web.config</code></td></tr>
-  <tr><td>Databases, archive folder, Power BI schedule, editors</td><td><code>FILEUPLOAD_*</code> settings: defaults in <code>app/config.py</code>, overrides in <code>.env</code> or <code>web.config</code>. The README's Settings section lists them all.</td></tr>
+  <tr><td>Each module's target tables, archive folder, Power BI schedule, editors</td><td><code>modules.yaml</code>. Any value can be replaced on a server with <code>FILEUPLOAD_&lt;env_prefix&gt;_&lt;path&gt;</code>, such as <code>FILEUPLOAD_WAVE_ARCHIVE_PATH</code>.</td></tr>
+  <tr><td>The app's own database, logs, upload size</td><td><code>FILEUPLOAD_*</code> settings: defaults in <code>app/config.py</code>, overrides in <code>.env</code> or <code>web.config</code>. The README's Settings section lists them all.</td></tr>
 </table>
 
 </main>

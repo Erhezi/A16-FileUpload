@@ -8,9 +8,10 @@ arithmetic NULL. Initiative ID is the primary key, so an initiative has at most 
 and it is fixed once the rule exists: moving a rule means deleting it and adding a new one.
 Record ID is an identity with no unique constraint, so every write checks it hit one row.
 
-Anyone who can use the Wave File page sees the table. Only the logins listed in
-SPECIAL_RULES_EDITORS can change it. The Comment column was added by
-migration/add_special_rules_comment.sql.
+Anyone who can use the Wave File page sees the table. Only the logins listed in the module's
+special_rules_editors setting (modules.yaml) can change it. The Comment column was added by
+migration/add_special_rules_comment.sql. Unlike the load's tables, the names below are set in
+this file rather than in modules.yaml, since these queries depend on their columns.
 
 Year-end rule: an initiative whose SL5 Date falls in YEAR_END_WINDOW is given the rule
 YEAR_END_RULE by hand. Each upload lists the file's initiatives in that window so an
@@ -23,8 +24,8 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 import pyodbc
 
-from app.models import WAVE_REFRESH
-from app.utils.wave_refresh import STAGING_COLUMNS, connect
+from app.core.target_db import connect
+from app.modules.wave.export import STAGING_COLUMNS
 
 TABLE = '[SCSSaving].[SpecialRules]'
 FULL_YEAR = 'Full'  # How the rows already in the table spell it. The views compare case-insensitively.
@@ -80,12 +81,11 @@ class SpecialRuleError(RuntimeError):
         self.status_code = status_code
 
 
-def editors(config):
-    return {name.strip().lower() for name in str(config.get('SPECIAL_RULES_EDITORS') or '').split(',') if name.strip()}
-
-
-def can_edit_rules(user, config):
-    return bool(user and user.can_use_module(WAVE_REFRESH) and user.username.lower() in editors(config))
+def editors(settings):
+    """The special_rules_editors setting, lower-cased: a list, or one comma-separated string."""
+    value = settings.get('special_rules_editors') or []
+    names = value.split(',') if isinstance(value, str) else value
+    return {str(name).strip().lower() for name in names if str(name).strip()}
 
 
 # ---------------------------------------------------------------------------
@@ -198,9 +198,9 @@ def _iso(value):
     return value.isoformat() if value else None
 
 
-def list_rules(config):
+def list_rules(target):
     """Every rule, with the initiative's name when it is in SCSSaving.Initiatives."""
-    with closing(connect(config)) as connection:
+    with closing(connect(target)) as connection:
         rows = connection.cursor().execute(_LIST_SQL).fetchall()
     return [
         {
@@ -219,9 +219,9 @@ def list_rules(config):
 
 
 @contextmanager
-def _transaction(config):
+def _transaction(target):
     """A cursor whose work commits together at the end, or rolls back on any error."""
-    with closing(connect(config)) as connection:
+    with closing(connect(target)) as connection:
         connection.autocommit = False
         try:
             yield connection.cursor()
@@ -270,23 +270,23 @@ def _duplicate(initiative_id):
         f'Initiative {initiative_id} already has a rule. Reload the page to see it.', status_code=409)
 
 
-def add_rule(config, rule):
+def add_rule(target, rule):
     """Insert a rule and return its Record ID."""
     try:
-        with _transaction(config) as cursor:
+        with _transaction(target) as cursor:
             _check_initiative(cursor, rule['initiative_id'])
             return cursor.execute(_INSERT_SQL, *_values(rule)).fetchval()
     except pyodbc.IntegrityError as exc:
         raise _duplicate(rule['initiative_id']) from exc
 
 
-def update_rule(config, record_id, rule):
+def update_rule(target, record_id, rule):
     """Replace one rule's values, keeping its initiative, and return what it held before.
 
     The initiative is not checked against SCSSaving.Initiatives, so a rule whose initiative
     has left that table can still be changed.
     """
-    with _transaction(config) as cursor:
+    with _transaction(target) as cursor:
         before = _locked_rule(cursor, record_id)
         if rule['initiative_id'] != before['initiative_id']:
             raise SpecialRuleError(
@@ -296,9 +296,9 @@ def update_rule(config, record_id, rule):
     return before
 
 
-def delete_rule(config, record_id):
+def delete_rule(target, record_id):
     """Delete one rule and return what it held."""
-    with _transaction(config) as cursor:
+    with _transaction(target) as cursor:
         before = _locked_rule(cursor, record_id)
         cursor.execute(_DELETE_SQL, record_id)
     return before
@@ -343,13 +343,13 @@ def year_end_initiatives(rows):
     ]
 
 
-def loaded_initiatives(config, initiative_ids):
+def loaded_initiatives(target, initiative_ids):
     """Which of these IDs are in SCSSaving.Initiatives, the only ones a rule can be added for."""
     ids = sorted(set(initiative_ids))
     found = set()
     if not ids:
         return found
-    with closing(connect(config)) as connection:
+    with closing(connect(target)) as connection:
         cursor = connection.cursor()
         for start in range(0, len(ids), SQL_PARAMETER_BATCH):
             batch = ids[start:start + SQL_PARAMETER_BATCH]

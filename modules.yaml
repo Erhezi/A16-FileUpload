@@ -1,0 +1,72 @@
+# Upload modules: one block per kind of upload. The block's name is the module key, which
+# InternalUpload.UserRoles.Module uses to decide who may use it.
+#
+# The values here are the production values. On a server, any single value can be replaced
+# by an environment variable (web.config <appSettings>, Windows, or .env) named
+#     FILEUPLOAD_<env_prefix>_<path to the value, in capitals, joined by _>
+# for example FILEUPLOAD_WAVE_ARCHIVE_PATH or FILEUPLOAD_WAVE_TARGET_SERVER. A list takes
+# comma-separated values. In development, refresh_enabled is false unless its variable is
+# true, because the target databases have no test copies.
+#
+# Every module has these (app/core/module.py reads them):
+#   handler          the UploadModule subclass that does the module's own work, as package.module:Class
+#   title            page heading, and the module's name in messages
+#   description      one line on the home page
+#   url              the page is /<url> and its API /api/<url>
+#   upload_type      InternalUpload.UserActivityLog.UploadType for everything done in the module
+#   env_prefix       how this module's environment variables start (after FILEUPLOAD_)
+#   template         the page, in app/templates. upload.html is a plain page that works for any module
+#   file_label       what the file is called in messages, as in "Choose the <file_label> to upload."
+#   accept           file extensions the upload takes; an empty list takes any
+#   refresh_enabled  false keeps Check File Only working and refuses every load
+#   archive_path     folder that keeps an exact copy of every file loaded
+#   target           the database the module loads. server, driver, trusted_connection, user and
+#                    password left out or blank use the shared FILEUPLOAD_DB_* settings. timeout is
+#                    seconds to connect. Every other key names a table, view or procedure, as
+#                    schema.name, and is checked when the app starts. Keep passwords out of this
+#                    file: set FILEUPLOAD_<env_prefix>_TARGET_PASSWORD instead.
+#   etl_health       process_name, process_id and frequency for InternalUpload.ETLHealth. Its target
+#                    and staging table names come from target.table and target.staging_table.
+#   power_bi         optional: the report link and dataset refresh schedule (Eastern), used to
+#                    estimate when a load shows in Power BI
+# Any other key is the module's own setting.
+
+wave_refresh:
+  handler: app.modules.wave:WaveModule
+  title: Wave File Refresh
+  description: Load the weekly Wave export into the tables behind the SCS Savings dashboard.
+  url: wave-refresh
+  upload_type: WAVE
+  env_prefix: WAVE
+  template: wave_refresh.html
+  file_label: Wave export file
+  accept: [.xlsx]
+  refresh_enabled: true
+  # This app's own folder. Exports archived before 2026-11-11, by this app or the Savings
+  # Tracker page, are in ...\Procurement PMO\SavingsTrackerV2\Wave_Exports.
+  archive_path: '\\montefiore.org\centralfiles\data\Procurement PMO\dli2\FileUpload\WaveExport'
+  target:
+    database: PBI
+    table: SCSSaving.Initiatives
+    staging_table: SCSSaving.Initiatives_stg
+    merge_procedure: SCSSaving.sp_MergeInitiativesFromStage
+    savings_view: SCSSaving.vw_MainSavings
+    timeout: 8
+  etl_health:
+    process_name: Wave Refresh
+    process_id: WAVEREFRESH_W_DL
+    frequency: Weekly
+  power_bi:
+    report_url: https://app.powerbi.com/Redirect?action=OpenReport&appId=3b498838-9c61-46f0-9809-45b8787d4d66&reportObjectId=fb26ed47-bcdd-4154-a7c5-c0c146ac0206&ctid=9c01f0fd-65e0-40c0-89a8-2dfd51e62025&reportPage=9f7a0e64d04fa4d23cda&pbi_source=appShareLink
+    first_refresh: '09:00'
+    last_refresh: '17:00'
+    interval_minutes: 120     # Every 2 hours since 2026-11-19: refreshes at 9, 11, 1, 3 and 5.
+    publish_minutes: 15
+    # A load must finish this long before a refresh to be in it. 5 fits every observed case:
+    # a load done at 10:50 shows at 11:15, and one done at 9:55 also at 11:15.
+    lead_minutes: 5
+  # Wave's own settings
+  max_export_age_days: 10
+  # Windows logins that may add, change and delete SCSSaving.SpecialRules rows on the page.
+  # Everyone else with Wave access sees the table read-only.
+  special_rules_editors: [dli2]

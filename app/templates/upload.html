@@ -1,0 +1,276 @@
+{% extends "base.html" %}
+
+{#
+  The page any upload module can use: set template: upload.html in its modules.yaml block.
+  It shows the upload form, the receipt, the module's recent loads and, with a power_bi
+  block, when a load should show in Power BI. A module that needs more can extend this
+  page and fill the blocks below, or have its own page as Wave does (wave_refresh.html).
+#}
+
+{% block title %}{{ module.title }} - File Upload{% endblock %}
+
+{% block content %}
+<div class="container-fluid">
+    <div class="row mb-4">
+        <div class="col-12">
+            <h2><i class="fas fa-upload"></i> {{ module.title }}</h2>
+            {% block intro %}
+            <p class="text-muted">{{ module.settings.description }}
+               The file is checked first; if anything looks wrong, nothing is loaded.</p>
+            {% endblock %}
+        </div>
+    </div>
+
+    <div class="filter-section">
+        <form id="uploadForm" class="row g-3" onsubmit="return false;">
+            <div class="col-md-6">
+                <label for="uploadFile" class="form-label"><i class="fas fa-file-arrow-up"></i> {{ module.file_label|capitalize }}</label>
+                <input id="uploadFile" name="file" type="file" class="form-control"
+                       {% if module.accept %}accept="{{ module.accept|join(',') }}"{% endif %}>
+            </div>
+            <div class="col-md-3 d-flex align-items-end">
+                <button id="validateButton" type="button" class="btn btn-outline-primary flex-fill" disabled onclick="submitFile('validate')">
+                    <i class="fas fa-clipboard-check"></i> Check File Only
+                </button>
+            </div>
+            <div class="col-md-3 d-flex align-items-end">
+                <button id="refreshButton" type="button" class="btn btn-primary flex-fill" disabled onclick="requestRefresh()">
+                    <i class="fas fa-rotate"></i> Upload &amp; Refresh
+                </button>
+            </div>
+        </form>
+        <small class="text-muted d-block mt-2">
+            {% block upload_note %}{% if module.accept %}Takes {{ module.accept|join(' or ') }} files. {% endif %}{% endblock %}
+            Loads into <strong>{{ target }}</strong>.
+            {% if not refresh_enabled %}
+            <strong>Loading is turned off in this environment.</strong> Checking a file still works.
+            {% endif %}
+        </small>
+        <div id="uploadResult"></div>
+    </div>
+
+    {% if power_bi %}
+    <div class="alert alert-info d-flex flex-wrap align-items-center justify-content-between gap-3">
+        <div>
+            <i class="fas fa-clock me-1"></i><span id="pbiEta">New loads appear in Power BI after its next scheduled refresh.</span>
+            <div class="small mt-1">{{ power_bi.schedule_text }}</div>
+        </div>
+        {% if power_bi.report_url %}
+        <a class="btn btn-sm btn-outline-primary" href="{{ power_bi.report_url }}" target="_blank" rel="noopener">
+            <i class="fas fa-arrow-up-right-from-square me-1"></i>Open Power BI
+        </a>
+        {% endif %}
+    </div>
+    {% endif %}
+
+    {% block panels %}
+    <div class="card">
+        <div class="card-header split-header">
+            <span><i class="fas fa-clock-rotate-left"></i> Recent Refreshes</span>
+        </div>
+        <div class="card-body p-0">
+            <div class="table-responsive table-scroll">
+                <table class="table table-hover align-middle mb-0">
+                    <thead>
+                        <tr><th>When</th><th>By</th><th>File</th><th class="text-end">Rows</th><th>Result</th></tr>
+                    </thead>
+                    <tbody id="historyBody">
+                        <tr><td colspan="5" class="text-center text-muted py-4">Loading...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+    {% endblock %}
+</div>
+
+<div class="modal fade" id="refreshConfirmModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">Load File</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <p class="mb-2">Load <strong id="confirmFileName"></strong> into <strong>{{ target }}</strong>?</p>
+                <p class="text-muted mb-0">{% block confirm_note %}This replaces the data the last load put there.{% endblock %}</p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-primary" onclick="confirmRefresh()">
+                    <i class="fas fa-rotate"></i> Upload &amp; Refresh
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    const STATUS_URL = {{ urls.status|tojson }};
+    const UPLOAD_URL = {{ urls.upload|tojson }};
+    const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]').content;
+    const REFRESH_ENABLED = {{ refresh_enabled|tojson }};
+
+    function escapeHtml(value) {
+        return String(value ?? '').replace(/[&<>"']/g, ch => (
+            { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+        ));
+    }
+
+    function formatDateTime(isoDateTime) {
+        if (!isoDateTime) return '—';
+        const parsed = new Date(isoDateTime);
+        return isNaN(parsed) ? isoDateTime : parsed.toLocaleString('en-US', {
+            month: '2-digit', day: '2-digit', year: 'numeric', hour: 'numeric', minute: '2-digit'
+        });
+    }
+
+    function renderPowerBiEta(load, ifLoadedNow, justLoaded) {
+        const target = document.getElementById('pbiEta');
+        if (!target) return;
+        const lines = [];
+        const pending = Boolean(load && load.visible_at) && new Date(load.visible_at) > new Date();
+        if (load && load.visible_at) {
+            const finished = `${justLoaded ? 'This load' : 'Last load'} finished ${formatDateTime(load.finished_at)}`
+                + (!justLoaded && load.started_by ? ` by ${escapeHtml(load.started_by)}` : '');
+            lines.push(pending
+                ? `${finished}. Expected in Power BI after <strong>${formatDateTime(load.visible_at)}</strong>.`
+                : `${finished} and should already be in Power BI.`);
+        }
+        if (ifLoadedNow && !pending) {
+            lines.push(`A file loaded now is expected in Power BI after <strong>${formatDateTime(ifLoadedNow.visible_at)}</strong>.`);
+        }
+        target.innerHTML = lines.join('<br>') || 'New loads appear in Power BI after its next scheduled refresh.';
+    }
+
+    function renderHistory(history, error) {
+        const body = document.getElementById('historyBody');
+        if (!body) return;
+        if (error || !history.length) {
+            const text = error || 'No refreshes have been run from this page yet.';
+            body.innerHTML = `<tr><td colspan="5" class="text-center text-muted py-4">${escapeHtml(text)}</td></tr>`;
+            return;
+        }
+        body.innerHTML = history.map(item => {
+            const ok = item.status === 'success';
+            const badge = ok
+                ? '<span class="status-badge status-approved">Loaded</span>'
+                : `<span class="status-badge status-rejected" title="${escapeHtml(item.message)}">Failed</span>`;
+            return `<tr>
+                <td class="text-nowrap">${formatDateTime(item.started_at)}</td>
+                <td class="text-nowrap">${escapeHtml(item.started_by)}</td>
+                <td class="history-file" title="${escapeHtml(item.file_name)}">${escapeHtml(item.file_name || '—')}</td>
+                <td class="text-end">${escapeHtml(item.rows ?? '—')}</td>
+                <td>${badge}${ok ? '' : ` <span class="text-muted small">${escapeHtml(item.message)}</span>`}</td>
+            </tr>`;
+        }).join('');
+    }
+
+    // Shows the receipt every module returns: message, details, file, rows and warnings.
+    function renderResult(data) {
+        const tone = data.status === 'refreshed' ? 'success' : data.status === 'validated' ? 'info' : 'danger';
+        const icon = { success: 'fa-circle-check', info: 'fa-clipboard-check', danger: 'fa-triangle-exclamation' }[tone];
+        const details = (data.details || []).map(item => `<li>${escapeHtml(item)}</li>`).join('');
+        let html = `<div class="alert alert-${tone} mb-2">
+            <i class="fas ${icon} me-1"></i><strong>${escapeHtml(data.message || data.error || 'Unexpected response.')}</strong>
+            ${details ? `<ul>${details}</ul>` : ''}
+        </div>`;
+        if (data.rows !== undefined) {
+            html += `<dl class="result-facts">
+                <dt>File</dt><dd>${escapeHtml(data.file_name)}</dd>
+                <dt>Rows</dt><dd>${escapeHtml(data.rows)}</dd>
+                ${data.archived_path ? `<dt>Archived as</dt><dd>${escapeHtml(data.archived_path)}</dd>` : ''}
+            </dl>`;
+        }
+        if ((data.warnings || []).length) {
+            html += `<div class="alert alert-warning mt-3 mb-0"><strong>Please review:</strong>
+                <ul>${data.warnings.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul></div>`;
+        }
+        document.getElementById('uploadResult').innerHTML = html;
+        afterResult(data);
+    }
+
+    // After a load, keepEta leaves this load's own Power BI estimate on screen.
+    async function loadStatus({ keepEta = false } = {}) {
+        try {
+            const response = await fetch(STATUS_URL, { credentials: 'same-origin' });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || `Status ${response.status}`);
+            renderHistory(data.history || [], data.history_error);
+            if (!keepEta) renderPowerBiEta(data.last_refresh, data.if_loaded_now, false);
+            afterStatus(data);
+        } catch (error) {
+            renderHistory([], `Could not load the refresh history: ${error.message}`);
+        }
+    }
+
+    function setBusy(busy, mode) {
+        const input = document.getElementById('uploadFile');
+        const hasFile = input.files.length > 0;
+        const buttons = { validate: document.getElementById('validateButton'), refresh: document.getElementById('refreshButton') };
+        Object.entries(buttons).forEach(([key, button]) => {
+            button.disabled = busy || !hasFile || (key === 'refresh' && !REFRESH_ENABLED);
+            if (!button.dataset.label) button.dataset.label = button.innerHTML;
+            button.innerHTML = busy && key === mode
+                ? `<span class="spinner-border spinner-border-sm me-1"></span>${key === 'refresh' ? 'Refreshing...' : 'Checking...'}`
+                : button.dataset.label;
+        });
+        input.disabled = busy;
+    }
+
+    function requestRefresh() {
+        const file = document.getElementById('uploadFile').files[0];
+        if (!file) return;
+        document.getElementById('confirmFileName').textContent = file.name;
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('refreshConfirmModal')).show();
+    }
+
+    function confirmRefresh() {
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('refreshConfirmModal')).hide();
+        submitFile('refresh');
+    }
+
+    async function submitFile(mode) {
+        const file = document.getElementById('uploadFile').files[0];
+        if (!file) return;
+        const formData = new FormData();
+        formData.append('file', file);
+        formData.append('mode', mode);
+        formData.append('csrf_token', CSRF_TOKEN);
+
+        setBusy(true, mode);
+        document.getElementById('uploadResult').innerHTML = '';
+        try {
+            const response = await fetch(UPLOAD_URL, { method: 'POST', body: formData, credentials: 'same-origin' });
+            let data;
+            try {
+                data = await response.json();
+            } catch (parseError) {
+                data = { status: 'failed', message: `The server returned an unexpected response (status ${response.status}).` };
+            }
+            renderResult(data);
+            if (data.status === 'refreshed') renderPowerBiEta(data.power_bi, null, true);
+            if (mode === 'refresh') loadStatus({ keepEta: data.status === 'refreshed' });
+        } catch (error) {
+            renderResult({ status: 'failed', message: `Upload failed: ${error.message}` });
+        } finally {
+            setBusy(false, mode);
+        }
+    }
+
+    document.getElementById('uploadFile').addEventListener('change', () => {
+        document.getElementById('uploadResult').innerHTML = '';
+        setBusy(false);
+    });
+</script>
+{% block module_js %}
+<script>
+    // A page that extends this one can replace these to show its own receipt fields or status.
+    function afterResult(data) {}
+    function afterStatus(data) {}
+</script>
+{% endblock %}
+<script>loadStatus();</script>
+{% endblock %}
