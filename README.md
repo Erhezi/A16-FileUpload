@@ -116,6 +116,20 @@ any other ID changes nothing. Every attempt is logged with what changed (see bel
 the table on a database that does not have it. The table shows a comment icon instead of the
 text; clicking it opens the full comment.
 
+## Savings views
+
+The dashboard reads views in `PBI.SCSSaving`. The app does not create or change them, but
+`sql/` keeps their scripts:
+
+| Folder | What it holds |
+| --- | --- |
+| `sql/SCSSaving_views/` | Every `SCSSaving` view as it is in production. Update the file whenever a view changes |
+| `sql/SCSSaving_rollback_2026-12-18/` | The four views from before the 2026-12-21 switch, and a copy of `SpecialRules`. Put the 28 deleted rules back from it before running them |
+| `sql/SCSSaving_cutover/` | The two scripts that made that switch, kept as a record |
+
+How savings are spread, how to change that, and the to-dos for the start of 2027 are in
+[wave saving.md](wave%20saving.md).
+
 ## Activity log
 
 Each row in `InternalUpload.UserActivityLog` is one user action. `UploadType` is the

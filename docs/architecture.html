@@ -183,6 +183,7 @@ outside SQL Server and the shared drive.</p>
   <tr><td><code>app/models/</code></td><td>SQLAlchemy models for <code>Users</code>, <code>UserRoles</code>, <code>UserRoleAssignments</code>, <code>UserActivityLog</code> and <code>ETLHealth</code>.</td></tr>
   <tr><td><code>app/templates/</code>, <code>app/static/</code></td><td><code>wave_refresh.html</code> holds the Wave page and its JavaScript; <code>upload.html</code> is a page any module can use. Also <code>base.html</code>, <code>home.html</code>, <code>access_denied.html</code> and <code>app.css</code>.</td></tr>
   <tr><td><code>migration/</code></td><td>SQL that creates the InternalUpload tables and adds the SpecialRules <code>Comment</code> column.</td></tr>
+  <tr><td><code>sql/</code></td><td>Scripts for the <code>PBI.SCSSaving</code> views the dashboard reads: as they are now, the copies from before the 2026-12-21 switch, and the switch itself. <code>wave saving.md</code> says how to change them and lists the to-dos for the start of 2027.</td></tr>
   <tr><td><code>set_server_path.py</code></td><td>Writes the server's real folder into <code>web.config</code>'s <code>scriptProcessor</code>.</td></tr>
   <tr><td><code>tests/</code></td><td>The pytest suite (173 tests): <code>test_app.py</code> for the app and Wave, <code>test_modules.py</code> for <code>modules.yaml</code> and a second module.</td></tr>
 </table>
