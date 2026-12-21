@@ -90,10 +90,18 @@ rule, because that notebook and this app load the same tables.
 
 ## Special rules
 
-The Wave File page shows `PBI.SCSSaving.SpecialRules` beside the refresh history. A rule
-overrides one initiative's SL5 year-month in the `SCSSaving.vw_OperationalSavings` views,
-which use `[Year]-[Rule Code]` instead. So **Rule Code** is a two-digit month (`01`-`12`) or
-`Full` for the whole year; the page offers only those. `Initiative ID` is the table's primary
+The Wave File page shows `PBI.SCSSaving.SpecialRules` beside the refresh history. A rule sets
+the first month one initiative's savings count, `[Year]-[Rule Code]`, in place of the usual
+start that `SCSSaving.vw_RealizationPolicy` gives: the month after the SL5 Date, or the SL5
+month itself for SL5 Dates from 2026-10-01. Savings then count for 12 months from that month;
+`Full` counts the whole of `[Year]`. Every view behind the dashboard takes its start month
+from `vw_RealizationPolicy`, so a rule for any year applies. Rules are for one-off exceptions,
+not for moving a whole month or quarter. Until 2026-12-21 the views counted from the month
+*after* a rule's month.
+
+**Rule Code** is a two-digit month (`01`-`12`) or `Full`; the page offers only those. The view
+reads the code's last two characters as a month number, so any other value makes the
+dashboard views fail or count the wrong months. `Initiative ID` is the table's primary
 key, so an initiative has at most one rule. It can't be changed once the rule exists: to move
 a rule to another initiative, delete it and add a new one.
 

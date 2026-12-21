@@ -1,11 +1,14 @@
 """
 SCSSaving.SpecialRules in PBI: per-initiative overrides of when savings start counting.
 
-The SCSSaving.vw_OperationalSavings views join this table on Initiative ID and use
-[Year] + '-' + [Rule Code] in place of the initiative's SL5 Date year-month. So a Rule
-Code must be a two-digit month (01-12) or Full: anything else makes the views' month
-arithmetic NULL. Initiative ID is the primary key, so an initiative has at most one rule,
-and it is fixed once the rule exists: moving a rule means deleting it and adding a new one.
+SCSSaving.vw_RealizationPolicy joins this table on Initiative ID and makes [Year] + '-' +
+[Rule Code] the first month the initiative's savings count, in place of the usual start (the
+month after the SL5 Date, or the SL5 month itself from 2026-10-01). Every dashboard view takes
+its start month from there. Unless the code is Full, the view reads its last two characters as
+a month number, so a Rule Code must be a two-digit month (01-12) or Full: anything else makes
+the views fail or count the wrong months. Initiative ID is the primary key, so an initiative
+has at most one rule, and it is fixed once the rule exists: moving a rule means deleting it
+and adding a new one.
 Record ID is an identity with no unique constraint, so every write checks it hit one row.
 
 Anyone who can use the Wave File page sees the table. Only the logins listed in the module's

@@ -310,7 +310,7 @@ outside SQL Server and the shared drive.</p>
   <dd>
     <ul>
       <li>The Initiative ID must exist in <code>SCSSaving.Initiatives</code>, and an initiative can have only one rule.</li>
-      <li>Rule Code must be <code>Full</code> or a month from <code>01</code> to <code>12</code>. The dashboard views' month arithmetic depends on that.</li>
+      <li>Rule Code must be <code>Full</code> or a month from <code>01</code> to <code>12</code>. <code>vw_RealizationPolicy</code> reads it as a month number, so any other value makes the dashboard views fail or count the wrong months.</li>
       <li>A rule's Initiative ID can't be changed once the rule exists.</li>
       <li>Every change, and every refused attempt, goes in the activity log.</li>
     </ul>

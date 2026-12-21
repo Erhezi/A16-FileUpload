@@ -908,7 +908,7 @@ def test_clean_rule_refuses_values_the_table_or_views_cannot_use(field, value):
 
 
 def test_rule_codes_are_what_the_views_read():
-    # The views use [Year]-[Rule Code]: the last two characters as a month, or FULL.
+    # vw_RealizationPolicy reads [Year]-[Rule Code]: the last two characters as a month, unless Full.
     assert list(special_rules.RULE_CODES) == ['Full'] + [f'{month:02d}' for month in range(1, 13)]
 
 

@@ -205,8 +205,10 @@
                     </div>
                 </div>
                 <div class="card-footer bg-white small text-muted">
-                    A rule replaces an initiative's SL5 year-month in the savings views with its Year and Rule
-                    (a month, or Full for the whole year). Changes reach Power BI at its next scheduled refresh.
+                    A rule's Year and Rule Code set the first month an initiative's savings count (Full counts the
+                    whole year), in place of the usual start: the month after the SL5 Date, or the SL5 month itself
+                    for SL5 Dates from 10/01/2026. Use rules for one-off exceptions. Changes reach Power BI at its
+                    next scheduled refresh.
                     {% if not can_edit_rules %}<strong>Read-only for your account.</strong>{% endif %}
                 </div>
             </div>
