@@ -73,7 +73,7 @@ from [SCSSaving].vw_SavingsTrackerRebate
 
 union all 
 
--- dummy rebate - for PBI visual when there is no rebate available yet for current year
+-- dummy rebate - for PBI visual when there is no rebate available yet for current year (say on 2027 beginning no rebate entered yet)
 select 'Rebate Savings' as [Savings Channel],
 '00000000' as ID,
 '00000000' as [Wave ID],
@@ -97,7 +97,31 @@ WHERE NOT EXISTS (
 
 
 union all
--- dummy ops -- when we have no operating savings for current year entered current year
+-- dummy rebate - for PBI visual when there is no rebate realized coming from previous year (say on 2027 user click on 2026, it should be 0)
+select 'Rebate Savings' as [Savings Channel],
+'00000000' as ID,
+'00000000' as [Wave ID],
+'00000000 - NULL' as [Initiative Description],
+'N.A.' as [Project Stage],
+'Pending Review' AS [Rebate Status],
+DATEFROMPARTS(YEAR(GETDATE()), 1, 1) as [Start Date],
+'Include' as [Supplemental Staffing Filter],
+'Rebate' as [Accountable Workstream],
+0.0 as [Net Recurring Benefit],
+0.0 as [Rebate Amount],
+0.0 as [Total Savings],
+YEAR(GETDATE()) + 1 as [Saving Entered Year],
+YEAR(GETDATE()) + 1 as [Saving Realization Year],
+concat(year(getdate()), '-Full') AS [Year Month]
+WHERE NOT EXISTS (
+	SELECT 1 
+	FROM [SCSSaving].vw_SavingsTrackerRebate
+	WHERE YEAR([Start_Date]) = YEAR(GETDATE()) + 1
+	)
+
+
+union all
+-- dummy ops -- when we have no operating savings for current year entered current year (say on 2027 beginning we don't have anything from 2027)
 select 'Operating Savings' as [Savings Channel],
 '00000000' as ID,
 '00000000' as [Wave ID],
@@ -117,6 +141,54 @@ WHERE NOT EXISTS (
 	SELECT 1 
 	FROM [SCSSaving].vw_OperationalSavings
 	WHERE [Saving Entered Year] = YEAR(GETDATE())
+	)
+
+
+union all
+-- dummy ops -- when we have no operating savings for next year entered current year (say on 2027 beginning we don't have anything bleeding to 2028)
+select 'Operating Savings' as [Savings Channel],
+'00000000' as ID,
+'00000000' as [Wave ID],
+'00000000 - NULL' as [Initiative Description],
+'SL5' as [Project Stage],
+'N.A.' AS [Rebate Status],
+DATEFROMPARTS(YEAR(GETDATE()), 1, 1) as [Start Date],
+'Include' as [Supplemental Staffing Filter],
+'SCM - Med / Surg Spend' as [Accountable Workstream],
+0.0 as [Net Recurring Benefit],
+0.0 as [Rebate Amount],
+0.0 as [Total Savings],
+YEAR(GETDATE()) as [Saving Entered Year],
+YEAR(GETDATE()) + 1 as [Saving Realization Year],
+concat(year(getdate()), '-Full') AS [Year Month]
+WHERE NOT EXISTS (
+	SELECT 1 
+	FROM [SCSSaving].vw_OperationalSavings
+	WHERE [Saving Entered Year] = YEAR(GETDATE())
+	and [SL5 Year Month] > concat(convert(varchar(4), Year(getdate())), '-01')
+	)
+
+union all
+-- dummy ops -- when we have no operating savings in next year from next year (say on 2026 we look at if 2027 had anything coming from 2027)
+select 'Operating Savings' as [Savings Channel],
+'00000000' as ID,
+'00000000' as [Wave ID],
+'00000000 - NULL' as [Initiative Description],
+'SL5' as [Project Stage],
+'N.A.' AS [Rebate Status],
+DATEFROMPARTS(YEAR(GETDATE()), 1, 1) as [Start Date],
+'Include' as [Supplemental Staffing Filter],
+'SCM - Med / Surg Spend' as [Accountable Workstream],
+0.0 as [Net Recurring Benefit],
+0.0 as [Rebate Amount],
+0.0 as [Total Savings],
+YEAR(GETDATE()) + 1 as [Saving Entered Year],
+YEAR(GETDATE()) + 1 as [Saving Realization Year],
+concat(year(getdate()), '-Full') AS [Year Month]
+WHERE NOT EXISTS (
+	SELECT 1 
+	FROM [SCSSaving].vw_OperationalSavings
+	WHERE [Saving Entered Year] = YEAR(GETDATE()) + 1
 	)
 ),
 trx as(
